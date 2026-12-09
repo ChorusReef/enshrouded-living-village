@@ -1,0 +1,12 @@
+{
+  "id": "dynamic-npc-dialogue",
+  "name": "Dynamic NPC Dialogue",
+  "version": "0.3.0",
+  "capabilities": [
+    "patch"
+  ],
+  "description": "Portable resident dialogue packs with sequential or random playback.",
+  "authors": [
+    "Chorus Reef Productions"
+  ]
+}

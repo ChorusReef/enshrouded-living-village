@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "world": {
+    "provider": "local",
+    "slot": 8,
+    "identity": "dd18808bdb54004ca0562d3f98dfd2eb"
+  },
+  "settings": {
+    "idle_enabled": false,
+    "schedule_enabled": false,
+    "actor_cooldown_seconds": 60,
+    "global_cooldown_seconds": 12
+  },
+  "actors": [],
+  "scenes": [],
+  "schedule": []
+}

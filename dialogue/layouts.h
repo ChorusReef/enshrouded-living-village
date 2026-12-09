@@ -1,0 +1,7 @@
+/* Generated from the pinned reflection. */
+#define AMBIENT_NPC_HASH 445339913u
+#define AMBIENT_NPC_SIZE 456u
+#define AMBIENT_DIALOG_HASH 2846724326u
+#define AMBIENT_DIALOG_SIZE 120u
+#define AMBIENT_CACHE_HASH 1250528863u
+#define AMBIENT_CACHE_SIZE 2u

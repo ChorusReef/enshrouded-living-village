@@ -1,0 +1,198 @@
+{
+  "version": 1,
+  "world": {
+    "provider": "local",
+    "slot": 8,
+    "identity": "0123456789abcdef0123456789abcdef"
+  },
+  "settings": {
+    "idle_enabled": false,
+    "schedule_enabled": false,
+    "actor_cooldown_seconds": 60,
+    "global_cooldown_seconds": 12
+  },
+  "actors": [
+    {
+      "key": "alden-crowley",
+      "npc_id": 757847452,
+      "speaker": "Alden Crowley",
+      "lines": [
+        {
+          "id": "alden-crowley.idle.1",
+          "category": "idle",
+          "text": "The dead are quiet today. I find that rather suspicious."
+        }
+      ]
+    },
+    {
+      "key": "athalan-skree",
+      "npc_id": 2242206866,
+      "speaker": "Athalan Skree",
+      "lines": [
+        {
+          "id": "athalan-skree.idle.1",
+          "category": "idle",
+          "text": "I've been watching the western paths. Someone has to."
+        }
+      ]
+    },
+    {
+      "key": "balthazar",
+      "npc_id": 4057418535,
+      "speaker": "Balthazar",
+      "lines": [
+        {
+          "id": "balthazar.idle.1",
+          "category": "idle",
+          "text": "These old journals raise more questions than they answer. Delightful, isn't it?"
+        }
+      ]
+    },
+    {
+      "key": "cade-hawthorn",
+      "npc_id": 2103948589,
+      "speaker": "Cade Hawthorn",
+      "lines": [
+        {
+          "id": "cade-hawthorn.idle.1",
+          "category": "idle",
+          "text": "This tower has good bones. Just needed someone to believe in it."
+        }
+      ]
+    },
+    {
+      "key": "elio-ricci",
+      "npc_id": 3689431984,
+      "speaker": "Elio Ricci",
+      "lines": [
+        {
+          "id": "elio-ricci.idle.1",
+          "category": "idle",
+          "text": "Another expedition? Your hair hasn't recovered from the last one."
+        }
+      ]
+    },
+    {
+      "key": "emily-fray",
+      "npc_id": 974506154,
+      "speaker": "Emily Fray",
+      "lines": [
+        {
+          "id": "emily-fray.idle.1",
+          "category": "idle",
+          "text": "The garden's coming along beautifully. Mind where you put those boots."
+        }
+      ]
+    },
+    {
+      "key": "fenrig-mills-jr",
+      "npc_id": 1669027340,
+      "speaker": "Fenrig Mills, Jr.",
+      "lines": [
+        {
+          "id": "fenrig-mills-jr.idle.1",
+          "category": "idle",
+          "text": "I've checked the seedlings twice today. I think they're doing better than I am."
+        }
+      ]
+    },
+    {
+      "key": "gabrielle-fairburn",
+      "npc_id": 2051296717,
+      "speaker": "Gabrielle Fairburn",
+      "lines": [
+        {
+          "id": "gabrielle-fairburn.idle.1",
+          "category": "idle",
+          "text": "If trouble comes through that gate, it shall find me waiting."
+        }
+      ]
+    },
+    {
+      "key": "hannah-reed",
+      "npc_id": 3865858997,
+      "speaker": "Hannah Reed",
+      "lines": [
+        {
+          "id": "hannah-reed.idle.1",
+          "category": "idle",
+          "text": "Sometimes I still dream of Fort Kelvin. It's good to wake up somewhere else."
+        }
+      ]
+    },
+    {
+      "key": "lady-leclair",
+      "npc_id": 3159593666,
+      "speaker": "Lady Leclair",
+      "lines": [
+        {
+          "id": "lady-leclair.idle.1",
+          "category": "idle",
+          "text": "I've organized the reagents. Let's see how long they stay organized."
+        }
+      ]
+    },
+    {
+      "key": "marianne-reed",
+      "npc_id": 1551167056,
+      "speaker": "Marianne Reed",
+      "lines": [
+        {
+          "id": "marianne-reed.idle.1",
+          "category": "idle",
+          "text": "It's strange, isn't it? Hearing people laugh in a place like this."
+        }
+      ]
+    },
+    {
+      "key": "mei-yin-chen",
+      "npc_id": 2797365275,
+      "speaker": "Mei-Yin Chen",
+      "lines": [
+        {
+          "id": "mei-yin-chen.idle.1",
+          "category": "idle",
+          "text": "A little celebration does wonders for the spirit. Come, enjoy yourself!"
+        }
+      ]
+    },
+    {
+      "key": "oswald-anders",
+      "npc_id": 1201801546,
+      "speaker": "Oswald Anders",
+      "lines": [
+        {
+          "id": "oswald-anders.idle.1",
+          "category": "idle",
+          "text": "You're back! Good. The forge is hot, and I've work to do."
+        }
+      ]
+    },
+    {
+      "key": "ramone-jones",
+      "npc_id": 1779249664,
+      "speaker": "Ramone Jones",
+      "lines": [
+        {
+          "id": "ramone-jones.idle.1",
+          "category": "idle",
+          "text": "Listen to this place. It's starting to sound like a proper town."
+        }
+      ]
+    },
+    {
+      "key": "valory",
+      "npc_id": 218342694,
+      "speaker": "Valory",
+      "lines": [
+        {
+          "id": "valory.idle.1",
+          "category": "idle",
+          "text": "I've written three songs about this tower. Two of them are complaints."
+        }
+      ]
+    }
+  ],
+  "scenes": [],
+  "schedule": []
+}

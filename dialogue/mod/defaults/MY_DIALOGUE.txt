@@ -1,0 +1,90 @@
+# MY DIALOGUE
+# Find a name below. Type your own lines directly under it, one remark per line.
+# Leave any character blank to keep their usual lines. Save and restart Enshrouded.
+# Example under [Valory]: I wrote a song about your missing shovel.
+# Keep the names in brackets and keep each remark to 200 characters or fewer.
+
+
+[Alden Crowley]
+
+
+[Anton Godwin]
+
+
+[Athalan Skree]
+
+
+[Aunt Braelyn]
+
+
+[Balthazar]
+
+
+[Cade Hawthorn]
+
+
+[Captain Melville Fontane]
+
+
+[Chester Loft]
+
+
+[Elio Ricci]
+
+
+[Emily Fray]
+
+
+[Fenrig Mills, Jr.]
+
+
+[Gabrielle Fairburn]
+
+
+[Galen Yager]
+
+
+[Gunther Galeforth]
+
+
+[Hannah Reed]
+
+
+[Hugo Vanderhall]
+
+
+[Kaori Conway]
+
+
+[Lady Leclair]
+
+
+[Loraine Crim]
+
+
+[Marianne Reed]
+
+
+[Mei-Yin Chen]
+
+
+[Nameless One]
+
+
+[Oscar Godwin]
+
+
+[Oswald Anders]
+
+
+[Ramone Jones]
+
+
+[Robert Gibson]
+
+
+[Rochelle Anders]
+
+
+[Valory]
+

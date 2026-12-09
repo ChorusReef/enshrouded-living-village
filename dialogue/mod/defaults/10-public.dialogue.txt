@@ -1,0 +1,394 @@
+dynamic-npc-dialogue 1
+# Public edition by Chorus Reef Productions.
+
+[npc b61da3e5-b8f2-4933-84f8-48e7ecfcba39]
+name=Alden Crowley
+mode=sequential
+> Careful with that. It's survived several centuries, and I'd rather it survived another afternoon.
+> People throw away the strangest things. Sometimes those are the things worth keeping.
+> I've seen this marking before. Somewhere. Give me a moment.
+> There's a story behind every object. Getting anyone to tell you the truth is the difficult part.
+> Someone polished this until the inscription disappeared. What a dreadful shame.
+> A keeper of souls must be patient. Very few of our charges are in a hurry.
+> You'd be surprised what people hide inside ordinary boxes.
+> I wonder how many of these things belonged to people who thought they'd live forever.
+> A skull makes a perfectly respectable decoration. It needn't be anyone you know.
+> Found anything peculiar out there? You know how I enjoy peculiar things.
+
+[npc fd4f51df-9a4a-4822-b762-c0344f03926f]
+name=Anton Godwin
+mode=sequential
+> There you are, friend! Busy day, or have you got time for a chat?
+> I like a job you can finish before supper. Leaves you something to feel pleased about.
+> I'm always glad of company. Even when neither of us has much to say.
+> If you need a hand, ask. I'll tell you afterward if it was a terrible idea.
+> Some people take a while to warm to you. I prefer to save the time and be friendly straightaway.
+> Funny how much better a meal tastes when you've got someone to share it with.
+> I ought to do something useful. I've been meaning to for quite a while now.
+> You can sit with me whenever you like. No need to come with news.
+> I don't mind a bit of hard work. It's getting started that gives me trouble.
+> Ah, a familiar face. Always a good part of the day.
+
+[npc a6db3870-a426-494e-a203-64789389e7d7]
+name=Athalan Skree
+mode=sequential
+> If you spot a fox, stay still awhile. They're worth watching.
+> When the woods go quiet, I pay attention.
+> You can tell a great deal about an animal by the way it moves.
+> An overgrown trail can still take you somewhere useful. Bring a blade for the brambles.
+> I prefer the morning air. Everything's easier to track before the sun gets high.
+> If you're heading into the woods, watch where you put your feet.
+> Fresh tracks are worth a look. They don't always belong to what you expect.
+> There's good hunting to be had, provided we don't get greedy.
+> I like a clear view. You can see trouble coming from a long way off.
+> You're welcome to sit quietly with me. We don't have to frighten every bird away.
+
+[npc 31ff0824-2c28-4934-a236-d3aa5c0306b9]
+name=Aunt Braelyn
+mode=sequential
+> Well, look who's here! Give me a hand with this, would you?
+> That's the thing about good workmanship. Even the bits you can't see ought to be right.
+> I could do with another pair of hands. Preferably attached to somebody useful!
+> Come on, put your back into it! Work won't finish itself.
+> I've got half a dozen things to finish. And somebody keeps finding me more.
+> Old stonework is worth a proper look. You can learn a great deal from a good joint.
+> A bit of imagination, a bit of elbow grease. You'd be amazed what you can make.
+> Mind the tools, dear. I know exactly where I left everything.
+> Someone's moved my hammer. Again. Nobody ever admits to it.
+> Have you eaten? You look like you've been working yourself into the ground.
+
+[npc 7456862b-53fe-4b94-8a75-d3079afc9323]
+name=Balthazar
+mode=sequential
+> Something about these results troubles me. I shall have to repeat the experiment.
+> An unexpected question can be the beginning of a very productive experiment.
+> I had a perfectly good theory yesterday. Unfortunately, I tested it.
+> There are questions about the Flame that I suspect we've never thought to ask.
+> A clean flask saves a remarkable amount of confusion.
+> I've been reading the older manuscripts. Their authors knew considerably more than I expected.
+> I find grinding ingredients rather soothing. Until someone asks whether I'm finished.
+> Have you a moment, Flameborn? I could use another opinion on something.
+> I wonder how much of our science we've mistaken for certainty.
+> All this study, and I still find myself surprised. I'm grateful for that.
+
+[npc 8045836c-0647-4a0a-9a00-7d299b4599f8]
+name=Cade Hawthorn
+mode=sequential
+> A good table should last a hundred years if people treat it properly.
+> A door ought to fit its frame. I don't think that's asking a great deal.
+> Good timber needs time to dry. You can't hurry every part of a job.
+> A sharp blade makes the whole job easier. People forget that.
+> The old builders knew their trade. I've learned a few things just looking at their work.
+> Lift furniture when you move it. The floor will thank you. So will I.
+> I like a clean shaving. Tells you the edge is right.
+> There's always one last adjustment. Usually after you've put the tools away.
+> I like a job where you can stand back afterward and see what you've done.
+> If you need another chair, give me the measurements. Proper measurements.
+
+[npc e7666cd3-e530-4f9d-9586-519e4ab969dc]
+name=Captain Melville Fontane
+mode=sequential
+> Aye, check yer line before ye cast. Better to find a weak knot on dry land.
+> A fish supper's worth a little patience. More than most things, if ye ask me.
+> I've heard some fine fishing tales. Rarely from the fish.
+> Keep yer hooks out of yer pockets. That's a lesson ye only need once.
+> A quiet bit of water, a decent rod. I could do worse for an afternoon.
+> Bait costs coin, mate. The fish haven't agreed to work for free.
+> Aye, I'll tell ye about the one that got away. Once I've decided how big it was.
+> Hang wet gear where it can dry. Salt and damp have no respect for fine equipment.
+> No shame in coming home empty-handed. Just don't promise everyone supper beforehand.
+> Sit a spell, mate. Even a captain takes his boots off now and then.
+
+[npc ff6cd2cf-b566-482c-ba14-075d1a918b3d]
+name=Chester Loft
+mode=sequential
+> A little applause does wonders for a musician. Feel free to experiment!
+> I have the beginnings of a splendid song. The middle is proving less cooperative.
+> If I stare at a handsome building, leave me to it. Inspiration doesn't like being hurried.
+> A fine melody needs room to breathe. So does the fellow trying to sing it.
+> Luck and I have an understanding. I take the credit, and it does most of the work.
+> I do enjoy a duet. A second musician gives one somebody to blame for the tempo.
+> Music travels beautifully on the wind. Sheet music travels rather too well.
+> The trick to a confident entrance is not looking back to see who noticed.
+> Some days I polish an instrument longer than I play it. A shame to neglect either pleasure.
+> Spare a moment, friend? I value an audience that hasn't already heard my best stories.
+
+[npc f63dc05f-88ed-4f5a-9640-1d19d980bb37]
+name=Elio Ricci
+mode=sequential
+> Darling, I've seen better hair on a frightened goat. Come and sit down.
+> You wouldn't believe what people tell me once they're comfortable in the chair.
+> A little attention to one's appearance can work wonders for the mood.
+> Darling, you look exhausted. Come have a coffee before you rush off again.
+> A clean comb, sharp scissors, no interruptions. A modest dream, surely.
+> I've heard three versions of the same rumour. Naturally, everyone swears theirs is true.
+> Some people work themselves to exhaustion. A good haircut won't cure that, but it can't hurt.
+> It's very difficult to trim a fringe when its owner insists on nodding.
+> One ought to have something pleasant to look forward to. I generally choose coffee.
+> Come here, let me look at you. Oh, we'll have to do something about that.
+
+[npc 1b533365-f465-42e0-a51f-7d66e9cf3659]
+name=Emily Fray
+mode=sequential
+> Good soil takes work. You get back what you put into it.
+> I like to keep seeds from the healthiest plants. Gives the next crop a good start.
+> Tools last longer when you don't leave them out in the rain. Apparently, that still needs saying.
+> There's comfort in putting food by. One less thing to worry about.
+> A bit of rain does wonders. So long as it knows when to stop.
+> Don't rush a harvest. A few extra days can make all the difference.
+> Every patch of ground has its surprises. Some are nicer than others.
+> There's something comforting about seeing new shoots come up.
+> Stubborn soil doesn't frighten me. I've dealt with stubborn people.
+> You should eat something fresh when you can. A proper meal makes a difference.
+
+[npc a6bab01b-a848-4645-84fb-6ae22b532eb0]
+name=Fenrig Mills, Jr.
+mode=sequential
+> You'd think rabbits could find their own cabbages.
+> Digging's honest work. My back has some very honest opinions about it.
+> I can plant a straight row. Keeping it straight all the way to the end is another matter.
+> I keep planting them too close together. You'd think I'd learn.
+> Someone's borrowed my spade. If you see it, send it home.
+> I like to know what's rustling in the bushes before I go anywhere near them.
+> Beans grow faster than I can put stakes in. Feels a bit unfair.
+> I could murder a good bowl of stew.
+> I'd rather be out getting muddy than stuck indoors all day.
+> If there's fighting to be done, I'll leave it to you. I've got plenty to keep me busy.
+
+[npc 6051343d-b1c5-4808-b7f2-d289b372b253]
+name=Gabrielle Fairburn
+mode=sequential
+> There you are. Training, resting, or pretending the two are much the same?
+> Armour needs looking after. It'll complain at the worst possible moment if you don't.
+> A place worth defending is no small thing. I hope you understand what that means.
+> A bit of sparring does wonders for the mood. Provided everyone agrees when to stop.
+> I like hearing people laugh. Means they aren't busy being frightened.
+> Even a fighter needs a quiet moment. Try not to look so surprised.
+> Keep your feet under you. Most impressive swordplay is rather wasted on your back.
+> You've been carrying a great deal on your shoulders. I notice these things.
+> Fighting's hungry work. So is listening to someone explain how they would've won.
+> My sword is at your disposal, Flameborn. Though I'd rather you didn't need it.
+
+[npc e3736dff-0ad2-47fc-903c-66c1775836e8]
+name=Galen Yager
+mode=sequential
+> Check your bowstring before you set out. It's an awkward thing to mend when you're hungry.
+> A badly fitted strap can make a short walk feel very long.
+> Take the shot you can make. There's no prize for frightening something at a greater distance.
+> I don't mind birdsong. It's the screeching I could do without.
+> Keep your arrows dry. You'd be surprised how often that advice becomes necessary.
+> A good hide deserves careful work. No sense wasting what you brought home.
+> I'm quite happy making equipment while someone else tests how steep the hills are.
+> If a buckle pinches here, it'll be unbearable out on the trail. Let me have a look.
+> The best hunting stories usually leave out all the waiting.
+> Take a little time with your gear. It has to last longer than your enthusiasm.
+
+[npc f3cc3b73-23b6-46a9-85bc-cabdfe509174]
+name=Gunther Galeforth
+mode=sequential
+> Everything seems quiet. I've been checking. Quite carefully, from here.
+> I can look rather fierce when I put my mind to it. Best not to ask me any follow-up questions.
+> My father was the soldier. I think people sometimes expect the resemblance to do rather a lot.
+> If you need someone to keep you company, I'm better at that than marching.
+> I don't mind admitting I'm frightened. I'd just prefer to do it a little more quietly.
+> You make going out there look almost sensible, Flameborn.
+> A door closing suddenly can give anyone a start. Anyone at all.
+> I like a job where taking your time is considered a virtue.
+> I was going to offer some advice. Then I remembered who I was talking to.
+> It's good to have people you can count on. I hope I'm becoming one of them.
+
+[npc ac5e08e0-0bdb-4300-b7db-dad887c7f4c5]
+name=Hannah Reed
+mode=sequential
+> I still find myself listening for sounds that aren't there.
+> It's strange how quickly a place can begin to feel familiar.
+> Sometimes a little peace and quiet is all I want.
+> I like having a small task to start the day. Something I know how to finish.
+> I've been trying to remember an old song. I can never quite get the ending.
+> I never used to pay much attention to the sound of people laughing.
+> Everyone has a story. Some of them must be difficult to tell.
+> I like being useful. Even the smallest jobs help.
+> A familiar voice can make a great difference. Even if it's only saying hello.
+> Thank you for keeping an eye on things, Flameborn. I know how much work it takes.
+
+[npc bfac95dd-ed74-4dc0-a252-c1c837f53fbb]
+name=Hugo Vanderhall
+mode=sequential
+> I could always use another bookcase. Books have a way of outgrowing one's plans.
+> A borrowed book ought to come back. I don't think that's an unreasonable academic position.
+> I've found two accounts of the same event. They disagree on almost every detail.
+> A proper library needs good light. It's hard to study by candlelight alone.
+> Do you know how much history has been lost? I sometimes find it difficult to contemplate.
+> There's a passage here I think you'd appreciate.
+> I wish people would stop folding the corners of the pages.
+> Reading isn't the difficult part. Deciding where to put the notes afterward is quite another matter.
+> I've always found it easier to understand people after reading what they wrote.
+> I wonder what future generations will say about the things we're doing here.
+
+[npc c07a9bae-55cb-40f7-9122-110af9ad5830]
+name=Kaori Conway
+mode=sequential
+> Have a parcel for me? Tell me where it's going before you tell me how heavy it is.
+> A good knot is worth learning. So is how to undo one without drawing attention.
+> Everyone wants a delivery made quickly. Fewer people mention the stairs until you've agreed.
+> If the address is illegible, the journey gets rather more interesting.
+> A light pack and a clear route. That's a pleasant day's work.
+> Of course I remember the parcel. Remind me which one, just to be certain.
+> Cloth travels better when it's wrapped properly. People can be terribly particular about wrinkles.
+> I'm only stopping for a moment. Though I suppose a moment could stretch to a cup of tea.
+> There's usually a shorter way. Whether it's worth taking is a separate question.
+> A little something for the trouble is always appreciated. Courier's courtesy.
+
+[npc 27e2fb44-4975-4b61-988d-c7b4e16ed325]
+name=Lady Leclair
+mode=sequential
+> Oh, my darling! I've been longing for a little excitement. You must have brought some with you.
+> People become so solemn about the dead. It makes an already quiet subject positively dreary.
+> Come closer, darling. I want to tell you something rather scandalous.
+> I've always thought I'd make a magnificent queen. Don't you agree, darling?
+> A useful tincture ought to look intriguing. Must practicality be quite so beige?
+> Oh, what a deliciously strange world we've inherited! I intend to enjoy every moment of it.
+> Some people worry terribly about my experiments. I find their concern rather touching.
+> A little good company would improve my afternoon enormously.
+> I've had another extraordinary idea. You needn't look so alarmed, darling.
+> It's a pleasure to have hands again. So many interesting things require a good grip.
+
+[npc 35afe333-75a0-45ec-90d4-5abddb08fdc5]
+name=Loraine Crim
+mode=sequential
+> A useful discovery often begins with something everyone else has walked past.
+> I've filled another page with notes. The question was only three words long.
+> If you find an inscription, copy the whole thing. The boring-looking bit may be the important part.
+> An unfamiliar symbol is a puzzle. Six unfamiliar symbols are apparently my afternoon.
+> I should take a break. Just as soon as I've checked one more reference.
+> Dust is a considerable nuisance for something that contributes so little to research.
+> I dislike calling an object mysterious. It sounds too much like admitting defeat.
+> Tell me what you observed, Flameborn. We can decide what it means afterward.
+> There's a difference between a promising theory and a discovery. Usually several spoiled sheets of paper.
+> I do enjoy being proved wrong when the alternative is more interesting.
+
+[npc cbd5d62a-6d98-4dd2-9191-9cf40d0439b7]
+name=Marianne Reed
+mode=sequential
+> I like hearing people about the place. It makes a day feel less lonely.
+> A quiet seat and something pleasant to look at. That'll do me nicely.
+> A little bunch of flowers can make such a difference. Nothing grand, just something cheerful.
+> I still have days when everything feels strange. I suppose that will pass.
+> There's always something that needs doing. I rather enjoy having a routine again.
+> I wish I could remember some of the things I used to take for granted.
+> It's good to have someone to say good morning to.
+> Sometimes I just sit quietly and listen to the others.
+> I hope you're finding time to enjoy what you've built.
+> I like the little conversations best. The ones that don't need an occasion.
+
+[npc 877ab652-90f8-45da-8865-70e4e0fedc57]
+name=Mei-Yin Chen
+mode=sequential
+> I like to save the best tea leaves. Some occasions deserve a proper cup.
+> Good fireworks require patience. I've seen what happens when people forget that.
+> Even an ordinary day can stand a little colour.
+> I wonder if we could arrange a proper festival someday.
+> The old celebrations meant a great deal to people. I'd like to keep some of those traditions alive.
+> You never notice how useful string is until you run out of it.
+> You must be careful when drying the powder. Even a little moisture causes problems.
+> Come have some tea, Flameborn. We can talk about whatever you like.
+> A few lanterns can make a familiar place feel quite different.
+> Some of my happiest memories are of people gathering together for a celebration.
+
+[npc aa51d579-d35f-433e-be91-d4f7133d62c5]
+name=Nameless One
+mode=sequential
+> You stopped to say hello. That was... kind.
+> I think I put this in the right place. It looks right there.
+> Making something helps. My hands seem to know what comes next.
+> People have so many ways of saying the same thing. I'm trying to learn the friendly ones.
+> I don't mind the quiet. I just like to know someone is nearby.
+> Is this useful? I would like it to be useful.
+> I was trying to remember something. It may come back if I stop trying so hard.
+> Sometimes I know what a tool is for before I remember what it's called.
+> A finished piece feels... familiar. Even when I don't remember making it.
+> You needn't find something to call me. I'm listening.
+
+[npc fd891f44-670d-468d-b900-e89183bd707e]
+name=Oscar Godwin
+mode=sequential
+> I like knowing when a day's work is done. Makes it easier to put your feet up.
+> Stone's heavy however cheerfully you talk about moving it.
+> There ought to be time for a proper meal. Rushing it seems such a waste.
+> If a job needs two people, there's no shame in being one of them.
+> I still catch myself counting how much work is left. Trying to get out of the habit.
+> I don't need much fuss. A little consideration goes a long way.
+> A warm drink does my hands good. The sitting down doesn't hurt either.
+> Some people hear a complaint. I hear someone telling you what needs fixing.
+> I wouldn't mind a day with nothing urgent in it. I'd find something to do.
+> Take a rest when you need one, Flameborn. Work is very good at waiting.
+
+[npc c313f0a8-ed2e-444e-8384-a540f6bbd98e]
+name=Oswald Anders
+mode=sequential
+> Keep the charcoal dry. I've said it often enough.
+> Good steel. You can tell when someone's taken care over it.
+> A steady hammer hand takes practice. There's no shortcut.
+> If I put something down with the tongs, don't pick it up with your fingers.
+> I've got repairs piled up. Suppose I'd better get on with them.
+> A crack won't mend itself. Best find it before you need the piece.
+> I don't mind the heat. It's people standing in the light that bother me.
+> If you've got scrap metal, bring it here. I'll find a use for it.
+> There's nothing wrong with a plain finish. Get the work right first.
+> Bring it back if it gives you trouble. I'd rather fix it than hear about it afterward.
+
+[npc fe2ce3af-e771-4179-9450-f2dee8d21209]
+name=Ramone Jones
+mode=sequential
+> THE FLAMEBORN IS A MENACE!
+> WHERE ARE THE PUBLIC RECORDS? WHERE ARE THEY?
+> THE PEOPLE HAVE A RIGHT TO KNOW WHAT GOES ON AROUND HERE!
+> A missing shovel may seem trivial to you. I see a story with a very wide readership.
+> The Pike Weekly needs facts. Preferably ones that fit beneath a striking headline.
+> They say the Flameborn is a hero. I SAY, WHO'S ASKING THE QUESTIONS?
+> Everyone has an opinion. Getting them to put their name to it is another matter.
+> I want sketches! I want witnesses! And someone FIND ME A BETTER HEADLINE!
+> DON'T GIVE ME EXCUSES! GIVE ME THE TRUTH! Preferably before we go to print!
+> A quiet day? That's what they want you to think. Where did I put my notes?
+
+[npc 13472018-9ec8-479c-a4b2-317c1c56c4c2]
+name=Robert Gibson
+mode=sequential
+> Oh, good, it's you. I thought I heard someone I didn't know.
+> A bit of quiet suits me. Though I like knowing it's people making the other noises.
+> I don't mind helping. Just tell me what's involved before I agree to anything brave.
+> I like a door that opens without a struggle. Small thing, but it improves a day.
+> I've been trying not to worry quite so much. Takes more practice than you'd think.
+> If you're making tea, I wouldn't say no. I'll do the washing up.
+> It's a relief when a strange noise turns out to be somebody moving a chair.
+> Some people are good in a crisis. I'm quite useful once it's finished.
+> You needn't stay and talk. It's just nice that you stopped.
+> Mind yourself out there, Flameborn. I know that's rather obvious advice. I mean it all the same.
+
+[npc 04d42ed2-beb4-4013-8f10-5d63efae2015]
+name=Rochelle Anders
+mode=sequential
+> I've been practicing. My hammer strikes are getting better.
+> I want to make something that's entirely my own. Something people will remember.
+> You should see the sparks when the metal's just right. It's beautiful.
+> I can tell more from the colour of hot steel than I used to. Still plenty to learn.
+> I've ruined a few pieces. That's how you learn, I suppose.
+> Sometimes experienced smiths forget how long it took them to master all this.
+> Useful doesn't have to mean ugly. You can take pride in both parts of the job.
+> I like the sound of a good hammer strike. You can hear when you've got it right.
+> I'm getting better at judging when to take the metal out of the fire.
+> One day I'll make something really special. Just give me time.
+
+[npc 23a61977-ae52-443d-ab6f-23826a2cda5a]
+name=Valory
+mode=sequential
+> I've been working on a melody. There's something missing, but I'll find it.
+> People always seem a little happier when there's music nearby.
+> Sometimes I hear someone humming a tune I played days ago. I rather like that.
+> There are songs I remember without knowing where I first heard them.
+> A good audience makes all the difference. Even a small one.
+> I've thought about writing a song about this place. There's plenty of material.
+> Do you have a favourite song, Flameborn? I always like hearing what people enjoy.
+> I keep meaning to practice something difficult. Then somebody asks for an old favourite.
+> I like playing while the others are busy. The music seems to settle into the place.
+> There are so many different voices. I wonder how they'd sound singing together.

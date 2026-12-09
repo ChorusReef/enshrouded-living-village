@@ -1,0 +1,11 @@
+{
+  "id": "resident_rally",
+  "name": "Resident Night Rescue and Altar Rally",
+  "version": "0.2.19",
+  "emf": 49,
+  "side": "client",
+  "authors": [
+    "Chorus Reef Productions"
+  ],
+  "description": "Bedside recovery and morning rally for residents in configured Local worlds."
+}
