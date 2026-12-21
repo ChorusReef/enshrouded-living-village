@@ -23,4 +23,12 @@ Start with the [Living Village Guide](Living%20Village%20Guide.md). It records o
 
 This is an engineering reference. The repository contains original source, selected tests, and documentation. It carries no installable build, game assets, saves, or generated music. The optional music tools expect a local installation. The original software and documentation can be reused under the grants in [LICENSING.md](LICENSING.md). Upstream components retain their own terms.
 
-We welcome technical questions, corrections, and findings from other modders and Keen developers in GitHub Issues. Chorus Reef Productions directed development and playtesting. OpenAI Codex and ChatGPT assisted with code, investigation, and documentation.
+We welcome technical questions, corrections, and findings from other modders and Keen developers in GitHub Issues.
+
+## A note from the modder
+
+I wanted to see the people I’d rescued sit down to dinner together. That meant thinking about what happens when dinner is over. Can everyone go home, find their own bed and get on with the next day?
+
+I design and playtest Living Village for **Chorus Reef Productions**. I chose the Summoning Staff for directing gatherings because it’s already the tool players reach for when they want to move a resident. One of my playtesting questions is what happens after a resident gets stuck on a bed. Moving them to the floor is only half the job. They need to keep their bed assignment and be able to walk away on their own.
+
+I’m a disabled modder. I use OpenAI’s Codex and ChatGPT as accessibility tools to help write code, investigate problems, run tests and document the results. I decide what belongs in the village, what needs another pass and what’s ready to share.
