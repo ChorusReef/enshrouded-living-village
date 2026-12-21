@@ -820,8 +820,23 @@ static void test_aim_floor(void){
  SofPoint center;assert(sof_native_aim_floor(&center)&&fabs(center.z)<.001&&center.y==0);
  float level[4]={0,0,0,1};memcpy(player_input+64,level,16);assert(!sof_native_aim_floor(&center));
 }
+static void test_engine_profiles(void){
+ EmfGameBuild b={.size=sizeof b,.known=1,.number=1317040,.sha256=SOF_1317040_SHA256};
+ assert(!sof_engine_profile(NULL));
+ assert(sof_engine_profile(&b)==&sof_1317040);
+ b.number=1326332;assert(!sof_engine_profile(&b));
+ memcpy(b.sha256,SOF_1326332_SHA256,sizeof b.sha256);
+ assert(sof_engine_profile(&b)==&sof_1326332);
+ b.sha256[64]='x';assert(!sof_engine_profile(&b));b.sha256[64]=0;
+ b.server=1;assert(!sof_engine_profile(&b));b.server=0;
+ b.known=0;assert(!sof_engine_profile(&b));b.known=1;
+ b.number=1317040;assert(!sof_engine_profile(&b));
+ b.number=1326332;engine=sof_engine_profile(&b);
+ assert(engine==&sof_1326332&&engine->player_input_size==sizeof player_input);
+ puts("Exact client profiles passed for 1317040 and 1326332. Rejected mismatched, unknown and dedicated builds.");
+}
 int main(void){
- engine=&sof_1317040;
+ test_engine_profiles();
  static EmfApi api;api.server_session=fake_session;api.log=forbidden_log;api.notify=fake_notify;g=&api;
  api.world_kind=fake_kind;api.singleton=fake_clock;api.command_reply=fake_reply;api.program_read_other=fake_home_read;api.program_write_other=fake_home_write;
  current_entity_fn=fake_current;original_cursor_near=fake_cursor;original_player_wait=fake_cursor;original_worker=fake_worker;

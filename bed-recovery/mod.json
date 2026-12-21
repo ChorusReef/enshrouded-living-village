@@ -1,7 +1,7 @@
 {
   "id": "resident_rally",
   "name": "Resident Night Rescue and Altar Rally",
-  "version": "0.2.19",
+  "version": "0.2.20",
   "emf": 49,
   "side": "client",
   "authors": [

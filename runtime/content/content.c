@@ -398,7 +398,19 @@ bool sof_content_save(const SofContent *c,const char *path,char *error,size_t ca
  wchar_t temp_w[2048],path_w[2048];if(!wide_path(temp,temp_w,2048)||!wide_path(path,path_w,2048)){free(json);return fail(error,cap,"invalid UTF-8 content path");}
  HANDLE f=CreateFileW(temp_w,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);if(f==INVALID_HANDLE_VALUE){free(json);return fail(error,cap,"cannot create exclusive temporary content file (%lu)",(unsigned long)GetLastError());}
  DWORD done=0;ok=WriteFile(f,json,(DWORD)bytes,&done,NULL)&&done==bytes&&FlushFileBuffers(f);DWORD write_error=ok?0:GetLastError();if(!CloseHandle(f)&&ok){ok=false;write_error=GetLastError();}
- if(ok){ok=MoveFileExW(temp_w,path_w,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;if(!ok)write_error=GetLastError();}if(!ok){DeleteFileW(temp_w);fail(error,cap,"atomic content save failed (%lu); previous file retained",(unsigned long)write_error);}
+ if(ok){
+  /* A recently replaced file can still be open without delete sharing on
+     Windows. Retry only the rename of the same flushed file, for at most
+     30 ms of sleep. Never remove the existing profile to make room. */
+  for(unsigned attempt=0;;attempt++){
+   ok=MoveFileExW(temp_w,path_w,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+   if(ok)break;
+   write_error=GetLastError();
+   if(attempt>=4||(write_error!=ERROR_SHARING_VIOLATION&&write_error!=ERROR_ACCESS_DENIED))break;
+   Sleep(2u<<attempt);
+  }
+ }
+ if(!ok){DeleteFileW(temp_w);fail(error,cap,"atomic content save failed (%lu); previous file retained",(unsigned long)write_error);}
 #else
  int len=snprintf(temp,sizeof temp,"%s.tmp",path);if(len<0||(size_t)len>=sizeof temp){free(json);return fail(error,cap,"save path too long");}FILE *f=fopen(temp,"wbx");if(!f){free(json);return fail(error,cap,"cannot create temporary content file");}ok=fwrite(json,1,bytes,f)==bytes;if(fflush(f))ok=false;if(fclose(f))ok=false;if(ok)ok=rename(temp,path)==0;if(!ok){remove(temp);fail(error,cap,"atomic content save failed; previous file retained");}
 #endif

@@ -1,61 +1,40 @@
 # Living Village Guide
 
-## Resident bed recovery in 0.2.19
+**Living Village 1.0** uses the Only Staff Fans module to let a player use the Summoning Staff to seat a rescued resident,
+save a table of guests and release them back to native routines. This guide follows
+one chair request from keypress to cleanup and one **Change Outfit** request
+from a conversation to the draw call. It also records how we tested Valory’s
+lute, recovered residents stuck at beds and investigated native conversations.
 
-A resident can stop sleeping while their feet are still at mattress height. In a bunkhouse trial, a path query from the mattress to the aisle returned no route. A separate query between two points on the aisle succeeded. Pushing the resident off the bed could restore ordinary walking. These observations identify a useful recovery point. They do not establish a particular collision defect or a cause for intermittent world stalls.
+## Choose a starting point
 
-Read the resident’s assigned bed, the bed’s permanent owner, its current reservation, the resident’s task and the world transform together. A saved home and a current interaction target serve different purposes. Keep the home, owner and wander setting intact. Discard an observation if the world changes, the bed moves or ownership changes.
+| What you want to do | Where to start |
+| --- | --- |
+| Read the C code and run a small test without the game | [Trace one staff request](#trace-one-staff-request) and [test a two-chair swap](#test-a-two-chair-swap-offline) |
+| Try the controls in a configured Local world | [Seat one resident](#give-the-player-a-simple-way-to-direct-residents), [switch seating layouts](#switching-seating-layouts) or [preview a gathering](#fill-a-banquet-without-assigning-each-chair) |
+| Add a choice to a resident's conversation | [Trace Change Outfit](#trace-change-outfit-from-talk-to-the-renderer) and [check the roster offline](#check-the-wardrobe-roster-offline) |
+| Help a resident step off a bed | [Observe a morning exit](#resident-bed-recovery-in-0220) and [test the recovery code](bed-recovery/Bed%20recovery.md) |
+| Try the cosmetic examples | [Resident wardrobe](docs/wardrobe.md) and [Festival timing and effects](docs/festival.md) |
+| Diagnose a refusal | [Chair range](#understand-the-seating-range), [reservation handoff](#release-the-chair-reservation-that-actually-blocks-the-gathering) and [native release checks](#explain-why-a-native-release-was-refused) |
+| Reuse one part in another mod | [Source and tests](#find-the-implementation), [dialogue example](#let-dialogue-and-new-characters-remain-separate) and [reuse terms](LICENSING.md) |
+| Check a claim against the experiment | [Evidence levels](#understand-what-has-actually-been-proved) and [dated results](#keep-the-discoveries-and-their-history) |
 
-At bedtime, watch for a fresh path failure during an uninterrupted approach to the resident’s own bed. An old failure from another task is insufficient. For a morning exit, record the resident’s actual sleep position and a nearby floor point they traversed on approach. Let the native wake finish. If they have already moved clear, finish observing. Otherwise check a short walking path on the prospective landing floor using the resident’s movement rules. Check the endpoint height, distance and nearby residents before requesting a single displacement. When bedside recovery is unavailable, a wandering resident can use a free spawn pad at a Flame Altar within their home range. Read PlayerSpawnPoint from the placed entity and verify the base component.
+**Build scope.** This repository contains source and research. Living Village 1.0.0 includes the 0.2.20 staff, wardrobe and bed modules. It
+targets Windows Local worlds, game data **1326332** (Steam **27410447**) and
+standalone **EMF 0.6.25** with C API **49**. The previous **1317040** profile
+retains its own addresses for EMF 0.6.24. The [loader](runtime/native/staff_runtime.c)
+checks the [executable fingerprint](runtime/native/engine_build.h) in `emf_mod_load()`.
+A matching API version alone is insufficient. The [README](README.md) lists the
+separate dialogue targets and the contents of this snapshot.
 
-An accepted player interaction followed by the resident waiting beside the player can interrupt sleep before the game clears its pending finish state. That path checks nearby floor positions without waiting for a failed morning path. It must also avoid placing the resident on the player. The interrupted-wake case passed simulated lifecycle checks. An in-game conversation across the displacement still needs live confirmation.
-
-Verify three observations separately: the landing position, retained bed ownership, and later independent movement. In live trials one resident reached an altar and walked onward. Several others cleared the mattress naturally without any rescue order. A successful teleport callback alone cannot distinguish a healthy resident from one stranded at a new location.
-
-## Help an NPC village feel inhabited
-
-This is a practical training manual for making living NPC villages in Enshrouded.
-It records what we learned while building **Only Staff Fans**: residents gathering
-at assigned chairs, staying through an event, returning to ordinary behavior, and
-Valory providing music. We call the reusable approach the **Living Village System**.
-
-You do not need our jokes, our village, or our development assistant to use the
-ideas. The aim is to let the next developer begin with the discoveries we already
-made, including the mistakes.
-
-**First edition: November 13, 2026.** The public alpha targets one checked game
-executable with explicit Local-world setup. Trials
-cover the disposable test world and a fresh copy of the continuing village, with the limits
-recorded below.
-First-release music is **Valory only**. More musicians, new
-characters and workstation roles are later work.
-
-This is the single maintained teaching guide. Source paths below are relative to
-the Only Staff Fans repository folder. They are navigation aids for a source
-checkout; a binary-only download may not contain those source files. The important
-explanations, small examples and limitations are included here so the guide can
-be read on its own. Private saves, extracted game assets and personal logs are
-not part of the manual or a public package.
-
-**November 21 release checkpoint:** The 0.2.18 alpha keeps the same DLL used in
-the recent seating trials. The release package identifies the exact tested game
-build and includes setup, removal and troubleshooting instructions. Saving an
-arrangement preserves the chair assignments for a later recall. A fresh world
-load starts with chair controls paused, and the player chooses when to recall.
-The alpha documents that earlier builds passed recall after reload, and that
-same-session reload on this exact DLL and startup on stock EMF remain unverified.
-They are recorded as alpha limits. The release uses the sitting and recall
-behavior already observed in gameplay.
+**Evidence.** On 1326332, the game retained a five-piece mannequin outfit
+through a full restart. We also observed a morning exit for 18 sleepers.
+The revised presets and seat switching have offline tests. A full live
+seating cycle and Valory's music were demonstrated on earlier builds.
+Dates and version numbers below matter. A command, UI label, package script or
+engine offset in an older trial may apply only to that trial.
 
 ## Contents
-
-**November17 alpha milestone:** After capturing real vertical flicker and then
-ten clean entries in0.2.18, we selected that unchanged binary as an alpha
-candidate. The optional15cm treatment never activated, so we do not call it a
-fix. We no longer require a root-cause explanation before a useful alpha: check
-recall/reload/release and installation, protect saves, and disclose intermittent
-cosmetic problems. Historical measurements below remain intact. This is a
-candidate decision, not a published release or a new gameplay-test result.
 
 1. [Start with one small result](#start-with-one-small-result)
 2. [Understand what has actually been proved](#understand-what-has-actually-been-proved)
@@ -63,22 +42,129 @@ candidate decision, not a published release or a new gameplay-test result.
 4. [Ask the NPC to use its own chair behavior](#ask-the-npc-to-use-its-own-chair-behavior)
 5. [Keep a resident seated without taking over the whole village](#keep-a-resident-seated-without-taking-over-the-whole-village)
 6. [Remember the right chairs after a reload](#remember-the-right-chairs-after-a-reload)
+   - [Switching seating layouts](#switching-seating-layouts)
+   - [Keep each world's arrangements separate](#keep-each-worlds-arrangements-separate)
 7. [Gather a group without fighting chair reservations](#gather-a-group-without-fighting-chair-reservations)
    - [Understand the seating range](#understand-the-seating-range)
    - [Keep the good seats when one chair fails](#keep-the-good-seats-when-one-chair-fails)
    - [Change one saved seat](#change-one-saved-seat)
 8. [Release residents and respect bedtime](#release-residents-and-respect-bedtime)
+   - [Preserve the home without rolling back the whole resident](#preserve-the-home-without-rolling-back-the-whole-resident)
+   - [A distant home can make a resident leave](#a-distant-home-can-make-a-resident-leave)
+   - [Resident bed recovery in 0.2.20](#resident-bed-recovery-in-0220)
 9. [Make music without rebuilding the animation system](#make-music-without-rebuilding-the-animation-system)
 10. [Make the menu explain itself](#make-the-menu-explain-itself)
 11. [Let dialogue and new characters remain separate](#let-dialogue-and-new-characters-remain-separate)
+    - [Trace Change Outfit from Talk to the renderer](#trace-change-outfit-from-talk-to-the-renderer)
+    - [Check the wardrobe roster offline](#check-the-wardrobe-roster-offline)
 12. [Learn from native workstation interactions](#learn-from-native-workstation-interactions)
 13. [Test without making the player do repetitive work](#test-without-making-the-player-do-repetitive-work)
 14. [Recover from failures without losing the evidence](#recover-from-failures-without-losing-the-evidence)
 15. [Turn a test-world mod into a public package](#turn-a-test-world-mod-into-a-public-package)
 16. [Catalog the game's existing NPC behaviors](#catalog-the-games-existing-npc-behaviors)
+   - [What we can see in a native conversation](#what-we-can-see-in-a-native-conversation)
+   - [Fill a banquet without assigning each chair](#fill-a-banquet-without-assigning-each-chair)
 17. [Find the implementation](#find-the-implementation)
 18. [Keep the discoveries and their history](#keep-the-discoveries-and-their-history)
 19. [Source credits](#source-credits)
+
+## Help an NPC village feel inhabited
+
+### Trace one staff request
+
+Suppose Valory is standing by a table. You select her with the Summoning Staff,
+aim at an empty chair and press **F7**. Which number should your mod remember?
+
+| Value in this example | Lifetime and use |
+| --- | --- |
+| Staff item `1100674176` | The selected item identifies a row in [`sof_staff_npcs`](runtime/native/engine_build.h). |
+| Resident `218342694` | This is [Valory’s persistent NPC ID](runtime/native/resident_names.h). A saved assignment pairs it with a chair description. |
+| Live actor and chair entities | Resolve these for the current world. Recheck them before acting. A reload can assign new numbers to either object. |
+| Chair descriptor | [`sof_chair_descriptor()`](runtime/target_model.c) records position and a fingerprint based on meaningful chair data and orientation. Recall needs one valid match. |
+
+Trace the call in this order. The functions are internal to this project.
+Use the code as an example when writing a mod against EMF.
+
+1. In [`staff_runtime.c`](runtime/native/staff_runtime.c), `watch_staff()` tracks
+   the selection. The F7 handler calls `sof_native_seat_at_cursor()`, which resolves
+   the chair and forwards the request to the controller.
+2. In [`controller.c`](runtime/controller.c), `sof_native_external_request_seat()`
+   queues the NPC ID, session, live chair and expected descriptor. The F8 seat
+   button uses `dispatch()` to queue the same action. In `execute()`, follow
+   `SOF_UI_SEAT_AT_TARGET`. If the chair changed, the request stops here.
+3. `begin_recall()` receives a temporary one-seat scene. `plan_recall()` checks
+   the resident, range and reservations. If necessary, `request_departures()`
+   and `recall_tick()` wait for a verified handoff. The temporary scene never
+   becomes a saved layout.
+4. `queue_recall()` submits the request. Follow the
+   [assignment pool](runtime/native/assignment_pool.c) and
+   [chair kernel](runtime/native/seat_kernel.c) to distinguish a pending request,
+   a held seat and a release. An accepted request can still fail in the worker.
+
+**Check the result.** In a configured test world with the module loaded, these
+read-only EMF console commands let you compare the same resident before F7,
+during the hold and after F6. Run them separately at each point.
+
+```text
+sof.status
+sof.list
+sof.handoff.inspect 218342694
+sof.home.inspect 218342694
+```
+
+Look for `holding` in the assignment list. In the handoff report, check
+`valid=1`, `nativeState=9` and `seating=1`. Match `currentTarget` to the assigned
+chair and `currentOwner` to the live `entity`. After release, verify that the old
+assignment ended. Compare `homeBits`, `rangeBits` and `overrideRange` with the
+original home report. A `valid=0` report lacks the data for that comparison. The resident may have chosen a different native activity by
+then. A screenshot can establish the pose. It cannot identify a reservation owner.
+
+### Test a two-chair swap offline
+
+A guest can already be in the chair another guest needs. The small regression
+`test_preset_switch()` in [`test_controller.c`](runtime/tests/test_controller.c)
+starts with two held seats and asks the guests to trade places.
+
+Run the controller tests from the repository root in a fresh PowerShell 7
+session with Zig 0.15.2 on `PATH`. The [test script](runtime/tests/build-controller-tests.ps1)
+sets temporary and cache paths for the session. It builds against a simulated
+world and writes fixtures under the chosen build directory.
+
+```powershell
+$env:SOF_ZIG = (Get-Command zig.exe -CommandType Application -ErrorAction Stop).Source
+$env:SOF_RUNTIME_BUILD_ROOT = Join-Path $env:TEMP ("village-" + [guid]::NewGuid())
+.\runtime\tests\build-controller-tests.ps1
+```
+
+Look for `PASS` and `integrated bridge checks`. To follow the swap in a debugger,
+put a breakpoint on the first `recall_scene()` in `test_preset_switch()`.
+The fixture checks the following sequence.
+
+| Simulated event | Expected result |
+| --- | --- |
+| A holds chair A, B holds chair B. Load their reversed layout. | Two release requests, zero new seating requests. |
+| Advance the mock clock 300 ms while both releases are pending. | Still two release requests in total. Neither guest moves into a reserved seat. |
+| Call `finish_release()` for each guest and advance another 300 ms. | Two requests now target the opposite chairs. |
+| Run the next case with B’s destination moved out of range. | No releases or new seat requests. B keeps the chair A would need. |
+
+Try a variation in a working copy. Replace the two adjacent `finish_release()`
+calls in the first case with the following code. Leave the subsequent poll in
+place so the controller can observe B’s release.
+
+```c
+finish_release(NPC_A);
+mock.now += 300;
+recall_tick(WORLD, sof_native_status(), mock.now);
+CHECK(ctl.recall.active && !mock.seat_calls);
+finish_release(NPC_B);
+```
+
+Run the same script again. The extra poll tests whether the planner waits
+for both chairs to clear within the three-second deadline.
+Both versions passed on the 0.2.20 candidate. The original reported 11,485
+checks and the variation reported 11,497. The count may change as tests evolve.
+The harness exercises the real controller with mocked native completion.
+It cannot tell you how smoothly a resident gets up.
 
 ## Start with one small result
 
@@ -90,8 +176,8 @@ That small result grew into a sixteen-person banquet and a seated Bard. It was
 more useful than beginning with an elaborate daily routine, pathfinding system,
 new skeleton, or large cast of custom characters.
 
-For your first experiment, write one question: **Can this particular resident use
-this particular chair, stay for thirty seconds, and be released?** Prepare the
+Start with one question. **Can this resident use this chair, stay seated
+for thirty seconds and leave on release?** Prepare the
 test, observe it, and stop. Add another resident only after the first result is
 clear. Teleporting to an assigned place or using a static native pose can be a
 reasonable first version when convincing walking or continuous performance is
@@ -99,40 +185,41 @@ not yet available.
 
 ## Understand what has actually been proved
 
-Different kinds of evidence answer different questions:
+A useful report says how each result was obtained.
 
-- **Seen or heard in the game:** an actual visible pose, a sound, a working button,
-  or an observed release. Say whether a screenshot, telemetry, or a person supplied
-  the observation.
-- **Checked offline:** code ran against test data or a simulated engine. This can
-  establish our logic without establishing what the game renders or sounds like.
-- **Read in source:** an implementation or documented technique exists. It still
-  needs testing in our environment.
-- **Proposed:** a possible next approach, not an implemented feature.
+- **Live observed.** The game ran. Identify the build and say whether the
+  evidence came from a person, a screenshot or telemetry. A log showing native
+  Sitting cannot establish visual stability.
+- **Tested offline.** Real code ran against fixtures or simulated engine calls.
+  These checks establish what the code requested and which cases it refused.
+- **Code verified.** A source or executable inspection identified an implementation.
+  The path may never have run during a trial.
+- **Hypothesis.** A proposed cause or next experiment still needs evidence.
 
-The baseline as of this edition is:
+This table summarizes earlier trials. Read each result against its own version.
+The [timeline](#keep-the-discoveries-and-their-history) records later experiments.
 
 | Feature | Evidence | Remaining boundary |
 | --- | --- | --- |
 | Intermittent chair bobbing | November 17: two 0.2.12 runs had player-reported flicker; copied worker roots corroborated one with a vertical range of 0.083618 m. A later read-only 0.2.14 run held/released all sixteen and its four copied samples per resident showed unchanged roots. | The clean sampled run is a comparison, not a fix or proof of every rendered frame. The 0.2.13 attempted adjustment never engaged and was withdrawn. Reload and visual acceptance remain open. |
-| Residents leave at bedtime | Build 0.0.10: visible sustained sitting, F6 release and reported movement to bed. In 0.2.8, seven newly saved the disposable test world seats recalled, held at least 53.959 seconds and all released with logged bedtime triggers; music stopped 27 ms after the clock change. | The current seven-person result is telemetry plus agent seating observations, with the player AFK. Not proof of every resident, bed arrival or automatic morning return. |
+| Residents leave at bedtime | Build 0.0.10: visible sustained sitting, F6 release and reported movement to bed. In 0.2.8, seven newly saved test-world seats recalled, held at least 53.959 seconds and all released with logged bedtime triggers; music stopped 27 ms after the clock change. | The seven-person trial used telemetry and periodic observations. Bed arrival and automatic morning return were outside its scope. |
 | Group banquet | Build 0.1.6: sixteen-person recall, manager loop and reload. Packaged 0.2.2: all sixteen after one targeted retry, held at least 114 seconds. In 0.2.8, a new seven-seat layout in the copied village passed recall and bedtime with sixteen residents' recorded home/range values unchanged. | Current full-sixteen and reload acceptance remain. The copied village's older layouts did not match its current chairs and were preserved. A separate new layout was used. |
 | A resident stays far from home | 0.2.10: Visitor stayed seated about 106.745 m from her permanent home for 137.983 seconds, then released at bedtime. Saved home/range bits matched throughout. Nearby Valory used no radius override and released too. | Focused two-resident trial, not all-NPC/full-group/reload acceptance. Shared-template safety has code and offline isolation/exception evidence; arbitrary template-changing mods remain untested. |
 | Saved chairs survive a restart | Earlier three-seat application-restart trial passed; later full-group world-reload trial passed. | Transient entity handles changed; ambiguous or changed chairs must still be rejected. |
-| Valory sits with her own lute | Human observation and screenshots of the native seated pose. | A lute pose does not prove continuous strumming or sound. No second musician has been implemented or tested. |
+| Valory sits with her own lute | Human observation and screenshots of the native seated pose. | A lute pose does not prove continuous strumming or sound. This snapshot supports Valory alone. |
 | Valory's shared music | Earlier trials confirmed distance fade and song selection. In 0.2.2, the playtester confirmed the seated lute pose and audible music; a replay stopped 11 ms after release while fifteen others stayed held. A separate 0.2.6 replay again had human-confirmed pose/audio and logged cutoff 28 ms after the release request. | Local audio, not demonstrated co-op sound or note-synchronized hands. Saved audio-level support was added and tested separately in 0.2.8 below. |
 | Follow saved audio levels | 0.2.8 passes the complete offline suite and a read-only real preference probe. In-game, the playtester heard baseline playback, heard no lute with Effects at zero, then heard it after restoring Effects with background Music zero. The restored gain matched saved Master and distance. | Three separate playbacks, not uninterrupted same-source mute/unmute through menus. Instruments alone and Master mute remain untested live. A pre-launch/in-session preference difference is unexplained; this is not native mixer-bus integration. |
-| Standalone music preparation | November 13: a source-only setup bundle regenerated all fifteen tunes byte-for-byte, outside the development checkout, without a reflection cache or compiler. | Checked on the supported data build. The separate music installer passes fixture tests; source/license review remains before public release. |
+| Standalone music preparation | November 13: a source-only setup bundle regenerated all fifteen tunes byte-for-byte, outside the development checkout, without a reflection cache or compiler. | Checked on the supported data build. The installer has separate fixture tests. See [reuse terms](LICENSING.md) for the reader’s licence. |
 | Music installation and removal | November 13: fake-game tests cover clean/mixed libraries, exact restore, busy-game refusal, automatic rollback, interrupted recovery, changed-file/backup refusal and unrelated-file preservation. The real Windows closed-game probe passed. | An isolated filesystem result, not a live music installation or a complete mod installer. |
 | Extracted-package lifecycle | November 15, 0.2.8: extracted tools regenerated all fifteen real tunes identically and passed fresh world setup, music install/restore, module update and whole-folder removal/restoration in an isolated fake game. Real installed mod and protected files stayed unchanged. | Synthetic world header and injected saved-folder lookup. Not proof of native first-run loading, stock-EMF fallback, reload or bedtime. |
 | Separate Local-world setup | Packaged 0.2.0 installed in the disposable test world: legacy arrangements copied exactly, all sixteen saved descriptors matched, world authorization succeeded, and Valory's individual request reached native holding telemetry. | Full-group recall timed out twice during chair handoff. No second live world, new visual pose confirmation, music, release or reload acceptance was completed in this trial. |
-| A fresh copy of the continuing village | In 0.2.3, first-load identity mismatch paused safely. Setup was refreshed after quitting; the next load authorized Local7. Automated and player staff commands produced held seats; eight were captured as a new gathering. Music was heard, and release/disarm were acknowledged. | The test ended at the player's request before recall of that new group, saved-seat reload or bedtime. The final status query did not execute after automatic approval review hit its usage limit. |
+| A fresh copy of the continuing village | In 0.2.3, first-load identity mismatch paused safely. Setup was refreshed after quitting; the next load authorized Local7. Automated and player staff commands produced held seats; eight were captured as a new gathering. Music was heard, and release/disarm were acknowledged. | The test ended at the player's request before recall of that new group, saved-seat reload or bedtime. The final status query did not execute. |
 | Portable candidate package | The 80-file 0.2.2 package passed its isolated source build, manifest/Guide checks, captured-lease handoff, group hold and Valory music/release trial in the disposable test world. | Private preview, not a published release or a second-world portability claim. One native seat refusal needed a retry. Framework and generated audio are omitted. |
 | Clear staff controls | UI wording and styling accepted. Build 0.1.15 with companion-core revision 2 has confirmed physical number-key selection while F8 remains open. | Switching tools with F8 open is limited and accepted as optional polish. Physical F7/F6 with that panel was not separately retested in the latest UI-only trial. |
 | Keep the pause-menu Quit button readable | 0.2.4 installed. The player reported a two-second disappearance and accepted the timing. Full offline suite: 6,571 controller checks, including hint removal/restoration with unchanged assignment state. | Pointer visibility is a menu proxy, not a dedicated pause flag. Pause/return and controller cases were not independently isolated. |
 | Inspect a resident's saved home | 0.2.5 live comparison in the disposable test world: Valory's home moved 4.893 m during the staff summon, and remained at that location after confirmed native chair release and idle state. The read-only output matches the checked layout. | Chair release alone did not preserve the home. The later 0.2.6 result below is a separate change and experiment. |
 | Preserve the home during a summon | November 14, 0.2.6: one Valory request exercised tracked restoration. Before/held/after home bytes and roaming settings matched exactly; native holding lasted 100.951 seconds, followed by release to Idle with no chair target or owner. Music played to its natural end; final seats, pending home writes and armed controls were zero. | One nearby chair in disposable Local7; human pose/audio were confirmed in a separate replay. Distant-home, group/reload/bedtime and pause/crash-window acceptance remain. |
-| Rolling dialogue | the playtester calls the separate project Dynamic NPC Dialogue and reports it 99% complete. Its runtime was co-loaded during the 0.2.6 trial. | Its own chat owns content, testing and packaging; co-loading does not validate every dialogue sequence. |
+| Rolling dialogue | Dynamic NPC Dialogue loaded alongside the 0.2.6 seating trial. The separate [runtime tests](dialogue/test_runtime.c) cover line rotation, refused writes and queued work across session changes. | Co-loading establishes startup only. A performance comparison in a live village remains open. |
 | Work at a forge | Upstream Shroudlink source and maintainer's game-test report. | Not implemented or tested in Only Staff Fans. Exact workstation selection remains unresolved. |
 
 A successful command reply is not a successful performance. A test that expects a
@@ -141,13 +228,17 @@ Thousands of passing assertions do not replace a short, well-observed game trial
 
 ## Give the player a simple way to direct residents
 
-Reuse a familiar selection tool where possible. Our interface uses the ordinary
-**Summoning Staff** to select an existing resident:
+Use a [configured Local world](#keep-each-worlds-arrangements-separate) with
+the module loaded. Check that other mods leave the staff keys free.
 
-1. Equip the staff and choose a companion.
-2. Aim at an available chair and press **F7** to seat them.
-3. Press **F6** to release the selected companion.
-4. Use **F8** for saved gatherings, music and advanced controls.
+1. Press **F8** or **Ctrl + left Alt + M** and choose **Turn on chair controls**.
+   The heading changes to **Chair controls are active**. Close the panel.
+2. Equip the **Summoning Staff** and choose a resident. Confirm the selected name
+   in the staff hint before making a request.
+3. Aim at a suitable chair within **10 m** and press **F7**. Wait for the
+   resident to sit before issuing another request.
+4. Press **F6** to cancel that resident’s pending seat or release their held seat.
+   To release all staff seats, open **F8** and use **Release everyone**.
 
 The player should not need to know a memory address, entity number or animation
 state. Explain the interaction before displaying diagnostics.
@@ -189,8 +280,8 @@ resident, one nearby NPC-compatible chair, and daytime. Verify visible sitting,
 inspect the assignment, wait thirty seconds, then release and verify departure.
 An ordinary player-sittable object is not automatically an NPC-compatible seat.
 
-**Range:** F7 checks chairs within ten metres of the player. Manual Recall in
-the follow-up build has its own range. See [Understand the seating range](#understand-the-seating-range).
+F7 always checks a ten-metre range. A saved layout has a
+[separate search range](#understand-the-seating-range).
 
 ## Keep a resident seated without taking over the whole village
 
@@ -261,20 +352,59 @@ counter now invalidates binding, queued UI requests and routines on every load.
 The actual full-group reload changed session; the exact same-session edge case
 remains an offline regression, not an independently isolated game result.
 
+### Switching seating layouts
+
+A preset is a list of saved resident and chair pairs for one Local world.
+Selecting a row changes which layout the controls address. Loading it requests
+movement. Releasing residents leaves the saved pairs intact.
+
+1. [Seat one or two residents](#give-the-player-a-simple-way-to-direct-residents)
+   at a table. In **F8 → Saved seating**, choose an empty slot, for example
+   **Preset 1 (Empty)**. Click **Save to preset 1**, then **Rename** it *Supper*.
+   Its stored ID remains `preset-1`.
+2. Create a second arrangement. Release the first group, seat the guests at
+   another table and save to **Preset 2**. Alternatively, select that empty slot
+   and use **Preview seating for preset 2**. Aim at the floor near the chairs.
+   **F9** seats the guests and saves confirmed seats. **F8** cancels the preview.
+   If the plan changes, review it and confirm again.
+3. Stand within [range](#understand-the-seating-range) of the first table,
+   select *Supper* and click **Load preset 1**. You can switch between **saved**
+   layouts while guests are seated. The controller checks which seats can change,
+   releases verified assignments where needed and checks again before seating.
+   A blocked chair may leave the layout partly loaded. Read the result beside
+   the preset and open **Details & settings** for the reason.
+4. To change one place, seat the selected resident at the new chair and click
+   **Update selected resident's seat**. To capture the entire table again,
+   choose **Replace preset 1** and review the warning. **Replace saved seating**
+   records only currently held seats. Absent guests lose their saved places.
+   **Cancel** preserves the old arrangement.
+
+The ten numbered slots coexist with up to 24 earlier arrangements under
+**Older seating**. Each layout holds up to 48 pairs. They store neither a
+character inventory nor a position to return to after release. Load a world,
+enable chair controls and choose a layout each time you want to recall it.
+
+The bedtime sentence describes the current rule. **Invited guests can stay up**
+means the exception is active. Click **Use normal bedtimes** to end it.
+[See which seats qualify](#fill-a-banquet-without-assigning-each-chair).
+
 ### Keep each world's arrangements separate
 
-A player should be able to use their own Local world without recompiling the mod,
-and loading another world must not bring along the first world's chairs. The
-0.2.0 candidate replaces the original compiled test-world path with explicit
-setup. This is an **offline-checked candidate**, not yet a live portability claim.
+Starting in 0.2.0, explicit Local setup replaced the original compiled
+test-world path. Each profile belongs to one slot and saved world identity.
+Early gameplay trials confirmed authorization. Group recall and reload have
+their own results below.
 
-With the game closed and the new module installed, the setup command is:
+The [setup tool](runtime/music/shared-source/configure-world.cjs) expects an
+installed `resident_controls` module with its `mod.json`. This source snapshot
+does not install the module. With the game closed, run the tool from the
+repository root, substituting your installation and Local slot.
 
 ```powershell
-node music-setup/configure-world.cjs --game "<absolute game folder>" --slot 8 --name "My village"
+node runtime/music/shared-source/configure-world.cjs --game "<absolute game folder>" --slot 8 --name "My village"
 ```
 
-Use the Local save's slot number; 8 is only an example. If the ordinary world
+Use the Local save's slot number in both commands. Here 8 is an example. If the ordinary world
 list does not show it, load that Local world, open EMF's console with the key
 below Escape (usually the backtick key), and enter `sof.status`. Read `slot=8`
 from the reply, then quit normally before running setup. This read-only status
@@ -322,8 +452,8 @@ Their other-slot tests use fake files and a simulated engine; they do **not**
 configure or modify a continuing Local9 world. Unicode file load/save is checked
 separately by the content harness. Full second-world group recall and packaged
 reload acceptance remain necessary. A copied-village trial now has limited live
-evidence below. The first packaged the disposable test world trial did
-confirm migration, authorization and matching descriptors, but its group handoff
+evidence below. The first packaged trial in the disposable world confirmed
+migration, authorization and matching descriptors, but its group handoff
 timed out. An individual Valory request reached native holding. This is partial
 live evidence, not acceptance of portable group recall.
 
@@ -347,16 +477,17 @@ refused authorization. We observed the before/after headers and paused-control
 message; the precise engine mechanism was not investigated.
 
 Quitting normally and rerunning setup for **the copy's slot** created the matching
-profile. The next load authorized correctly. The original world and the existing
-the disposable test world profile were unchanged by that refresh. Older profiles were retained.
+profile. The next load authorized correctly. The original world and existing
+test-world profile were unchanged by that refresh. Older profiles were retained.
 Do not make identity checks optional or silently attach the earlier profile to
 a different world to avoid this extra step.
 
-For a newly imported copy: load it once, quit normally, then configure the mod.
-The setup tool also has a read-only check that can run while the game is open:
+For a newly imported copy, follow the [duplicate ID instructions](START%20HERE.md#set-up-your-local-world)
+before setup. If the copy receives a new ID, quit the game and run setup
+for the copy again. You can run the read-only check while the game is open.
 
 ```powershell
-node music-setup/configure-world.cjs --check --game "<game folder>" --slot 7
+node runtime/music/shared-source/configure-world.cjs --check --game "<absolute game folder>" --slot 8
 ```
 
 “Setup matches” says the stored header, slot and profile agree. It does not mean
@@ -369,7 +500,7 @@ and simulate a header replacement while the profile is being read.
 
 ### A copied village may need fresh chair assignments
 
-Our older the disposable test world had a sixteen-seat layout that did not match the current
+An earlier test world had a sixteen-seat layout that did not match the current
 village copy. Every old target was refused by read-only inspection. We made new
 assignments instead of weakening the location/fingerprint check. The agent seated
 Valory and Balthazar; the player added seats through the staff while arranging
@@ -429,11 +560,11 @@ Only Staff Fans looks for chairs around the player in the current Local world.
 The search is a sphere, so standing on stairs or another floor uses part of the
 range. Neither the Flame Altar boundary nor a resident's home defines this search.
 
-In the follow-up build, open **F8 → Gatherings** and choose **10 m**, **25 m**,
-or **50 m (experimental)** before using **Recall selected arrangement**. Each
-world load starts at 25 m. The choice applies to the next manual Recall and
-stays in effect until you change it or load a world. The older public alpha
-used 10 m for both Recall and F7.
+In **F8 → Gathering**, choose **10 m** or **25 m**. Each world starts at
+25 m. The choice applies to loading saved seating and previewing a gathering.
+F7 stays at 10 m. The [range header](runtime/recall_range.h) also accepts
+50 m for experiments. The [UI tests](runtime/ui/test_ui.c) verify that the
+public menu offers no 50 m button.
 
 | What is measured | Current limit and implementation |
 | --- | --- |
@@ -469,8 +600,8 @@ passes the default range check. Moving it another 0.25 m up makes it fail that
 check. The controller and native tests both exercise this boundary.
 
 The scanner filters on position before building each chair's fingerprint. A
-Recall request that has to wait for a handoff polls every 250 ms at 25 or 50 m,
-within the existing three-second window. The native adapter prepares batches
+Recall request that waits for a handoff polls every 100 ms at 10 m or
+250 ms at 25 m, within a three-second window. The native adapter prepares batches
 with at most four gathering summons pending at once, even if the game has yet
 to consume the previous batch. The 256-chair scan cap still applies. In a dense
 settlement, F8 reports when the cap is exceeded so you can select a shorter
@@ -502,16 +633,16 @@ could go. The consequence was that an unrelated failure could stop the whole
 group before anyone was queued. The old submission path could also roll back
 new tickets if another submission failed.
 
-The partial-recall candidate lets `plan_recall()` skip unavailable seats while
-keeping the same world, identity, and reservation checks. A skipped resident
-keeps their current seat. If another row needs that seat, it is skipped too.
-When a verified handoff times out, the controller queues the remaining usable
+For a saved layout, `plan_recall()` skips unavailable seats while
+keeping the world, identity and reservation checks. When the initial plan
+skips a resident, a dependent row that needs their chair must also be skipped.
+When a handoff times out, the controller queues the remaining usable
 seats. A native refusal for one request leaves the other requests in place.
 If two rows match the same chair, both conflicting rows are skipped. Whole-group
 refusals still apply to shared prerequisites such as the authorized world and
 session, enabled controls, a usable player position and a complete chair scan.
-This is the manual group path in the local follow-up candidate. The older public
-alpha did not gain this behavior, and the follow-up evidence is offline.
+These rules are covered by offline tests. Older alphas used the stricter
+all-or-nothing preflight.
 
 F8 shows the saved-seat count separately from active chair assignments. The
 result beside Recall counts a seat only after `observe_recall_report()` sees
@@ -524,7 +655,7 @@ start paused after a load and shows where to enable them.
 
 Moving a resident changes their live seat. To make the move part of a saved
 gathering, seat them in the new chair, select that gathering in F8, and choose
-**Save selected companion's seat**. Full capture replaces the list with the
+**Update selected resident's seat**. Full capture replaces the list with the
 chairs currently held, so a resident who is away can disappear from the plan
 if you use full capture after a partial recall.
 
@@ -680,7 +811,7 @@ f->set_state(ctx, 17); /* FinishTask */
 ```
 
 That native task-ending path can handle interaction/occupancy cleanup. Bedtime
-also ends the held-seat activity. The sleep-window helper handles overnight
+normally ends the held seat. A [gathering exception](#fill-a-banquet-without-assigning-each-chair) can extend it. The sleep-window helper handles overnight
 intervals; unknown or invalid clock/schedule values release control rather than
 blocking sleep indefinitely.
 
@@ -745,7 +876,7 @@ blindly writing an old home could undo a player's later staff placement. Do not
 label this diagnostic a fix for home restoration or a new activity system.
 
 **Later live result, November 13:** the three-snapshot experiment ran in the
-disposable Local7 the disposable test world with 0.2.5. Valory's original home was approximately
+the disposable Local 7 world with 0.2.5. Valory's original home was approximately
 `(1668.05115, 1080, 652.746887)`. An explicit summon to a different, verified free
 chair changed it to `(1669.94885, 1080.05005, 657.256226)`, about **4.893 metres**
 away. Native telemetry confirmed Sitting (9), the intended chair target and
@@ -820,7 +951,7 @@ disarm/failed-seat cleanup, changed/duplicate actors, world reload, writer refus
 freshness and rapid reassignment. These results do not establish game behavior.
 
 **First live result, November 14:** after the earlier interrupted launch and
-passive startup check, a focused 0.2.6 trial ran in disposable Local7 the disposable test world.
+passive startup check, a focused 0.2.6 trial ran in the disposable Local 7 world.
 We chose a different free chair so an unchanged home could not pass by accident.
 The log recorded the home-restoration marker before native holding. Home bytes,
 roaming-range bytes and the override flag matched before seating, while held and
@@ -1152,27 +1283,27 @@ saved recall. Do not silently repair a failed recall with direct seat commands
 and then report that recall succeeded. A stable-hold observation must also fail
 if an actor leaves; reseating it would start a different experiment.
 
-**0.2.12 offline follow-up:** individual seating now uses that same guarded
-handoff. F7 and the explicit `sof.seat` command copy the requested chair into a
-controller intent. When it runs, the controller rechecks the captured descriptor
-and creates a temporary one-seat `SofScene`, passing it to `recall_scene()` with
-manual scope. This scene is never saved and does not enable a schedule.
+**0.2.12 offline follow-up.** At this checkpoint individual seating adopted
+the group handoff. F7 and `sof.seat` each copied the requested chair into an
+intent. The controller rechecked its descriptor and created a temporary
+one-seat `SofScene`. The historical call below did not enable a schedule or
+save an arrangement.
 
 ```c
-/* controller.c, SOF_UI_SEAT_AT_TARGET: after descriptor validation */
+/* 0.2.12 after descriptor validation */
 SofScene single = {0};
 single.assignment_count = 1;
 single.assignments[0] = (SofSavedAssignment){i->npc_id, i->expected};
 recall_scene(w, &single, 0, 0);
 ```
 
-This reuses the existing three-second handoff, worker-side lease checks,
-cancellation and ownership rules. Verified native Sitting can be adopted without
-disturbing its pose; a foreign occupant still prevents the request. Lower-level
-`sof_native_seat_tagged()` stays inside the recall implementation, avoiding a
-recursive trip back through the controller. No new hook or native state write was
-added. See `controller.c`, `native/runtime_api.h`, and the F7/command entry points
-in `native/staff_runtime.c`.
+The current [controller](runtime/controller.c) uses
+`begin_recall(w, &single, 0, 0, true)` for this action. The last argument
+permits a deliberate [one-chair replacement](#replace-the-resident-in-one-chair)
+after the ownership checks. It retains the three-second handoff and the option
+to adopt verified Sitting without disturbing the pose. A saved group uses
+`recall_scene()`, which passes `false` for replacement. Both paths use
+`sof_native_seat_tagged()` underneath, avoiding a recursive controller request.
 
 The new regression failed against the previous individual-seating implementation
 and passed after the correction. Offline checks cover pending own reservations,
@@ -1213,18 +1344,18 @@ requested native release, and a still-playing tune immediately before bedtime
 followed by the performer-seat cutoff message. A song ending naturally cannot
 count as proof that bedtime stopped it.
 
-**Corrected 0.2.12 quarantine trial, November16: focused live pass.** Emily,
+**Corrected 0.2.12 quarantine trial, November 16. Focused live pass.** Emily,
 Valory, Cade and Balthazar each entered native Sitting with the requested chair
 as their current target and themselves as its owner. Emily's individual request
 used the guarded reservation handoff before queuing her new seat. All four were
-then observed holding for36.275seconds, with native checks every five seconds
+then observed holding for 36.275 seconds, with native checks every five seconds
 and no logged assignment departure. No foreign-owner setup retry was needed.
 
 The test saved those four seats, observed all four requested native releases,
 then issued one saved-arrangement recall. All four returned to their saved
 chairs; no direct-seat commands repaired the recall. A fresh lute playback
-status showed10.525seconds still remaining immediately before the test set the
-time to bedtime. Music stopped30milliseconds later with the performer-seat
+status showed 10.525 seconds still remaining immediately before the test set the
+time to bedtime. Music stopped 30 milliseconds later with the performer-seat
 cutoff reason, and all four assignments recorded observed bedtime release.
 The tune therefore did not simply finish naturally. All inspected saved home
 coordinates, roaming-range bits and range-override flags matched their baseline.
@@ -1238,7 +1369,7 @@ Bed arrival, a same-process reload of this new arrangement, the current full
 sixteen-person case, and live F7/F8 interaction were not tested in this visit.
 
 **Follow-up listening check and final audit:** the user missed the first short
-clip, so a separate replay provided a25-second listening window. The user then
+clip, so a separate replay provided a 25-second listening window. The user then
 explicitly confirmed audible music and Valory seated with her lute. Replay
 cleanup completed with the game in the background: controls off, zero active
 assignments and pending home repairs, music stopped and saved homes unchanged.
@@ -1261,8 +1392,8 @@ The private native-command tests now record focus without making it a starting
 requirement. Offline fixtures accept both foreground and background starts while
 retaining authorization, active-assignment and pending-home guards. Keep the
 player informed with explicit **Preparing**, **Playing now**, **Cleaning up** and
-**Done** messages. A25-second listening window is not a25-second total test:
-state preparation time separately and explain a delay as soon as it happens.
+**Done** messages. Allow for setup before a 25-second listening window.
+State preparation time separately and explain any delay as soon as it happens.
 Do not leave someone waiting for music that has not started. The repeated
 completion chime is a private testing aid and does not change game volume.
 
@@ -1332,6 +1463,39 @@ state in the older 0.2.6 replay or certify every future 101. Keep the existing
 release policy for now: inspect the actual transition and resulting activity
 instead of forcing another native interaction to finish. Group/reload/bedtime,
 distant-home and audio-setting integration remain separate acceptance work.
+
+### Resident bed recovery in 0.2.20
+
+A resident can stop sleeping while their feet are still at mattress height. In a bunkhouse trial, a path query from the mattress to the aisle returned no route. A separate query between two points on the aisle succeeded. Pushing the resident off the bed could restore ordinary walking. These observations identify a useful recovery point. They do not establish a particular collision defect or a cause for intermittent world stalls.
+
+Read the resident’s assigned bed, the bed’s permanent owner, its current reservation, the resident’s task and the world transform together. A saved home and a current interaction target serve different purposes. Keep the home, owner and wander setting intact. Discard an observation if the world changes, the bed moves or ownership changes.
+
+At bedtime, watch for a fresh path failure during an uninterrupted approach to the resident’s own bed. An old failure from another task is insufficient. For a morning exit, record the resident’s actual sleep position and a nearby floor point they traversed on approach. Let the native wake finish. If they have already moved clear, finish observing. In 0.2.20 an observed sleeper who remains on the mattress gets a bedside check after eight seconds of release, or 3.5 seconds if a fresh walking failure was observed. The approach may be missing after loading a sleeping village. Try the witnessed floor first, then at most four positions rotated with the bed. For each candidate, ask for a short level path along the aisle using the resident’s movement rules. Recheck identity, owner, reservation, task, position, floor height and nearby occupants when the answer arrives. A valid path permits a short teleport onto the floor. Hand control back to native AI. Check again after ten seconds. If the resident still stands at mattress height, has not walked away and meets every safety check, allow one more attempt using a different candidate.
+
+A construction cursor can interrupt the wake before any normal walk starts. During a live morning test four residents spent more than 90 seconds standing on beds in state 14 (`AvoidBuildingCursor`). Moving the player outside did not release them. Putting the hammer away did. While the game is handling that state, cancel any pending bedside answer and ignore failed cursor dodges. Start the normal grace period when avoidance ends. Leave a resident who already stepped down alone. The [lifecycle test](bed-recovery/test_lifecycle.c) reproduces the long hold, a stale reply and a natural exit.
+
+All automatic morning checks share a 500 ms interval between searches, with at least a second between attempts for the same resident. Each search allows 48 nodes. Skip 0 m residents and existing movement orders. If local checks fail and the resident has a fresh walking failure, a wandering resident can use a free spawn pad at a Flame Altar within their home range. Retry that fallback at most every two seconds and end the rescue window after 90 seconds of release. A resident first seen standing in daylight lacks a verified sleeping position. Leave them alone until a sleep cycle has been observed. Read PlayerSpawnPoint from the placed entity and verify the base component.
+
+An accepted player interaction followed by the resident waiting beside the player can interrupt sleep before the game clears its pending finish state. That path checks nearby floor positions without waiting for a failed morning path. It must also avoid placing the resident on the player. The interrupted-wake case passed simulated lifecycle checks. An in-game conversation across the displacement still needs live confirmation.
+
+Check the landing position, retained bed ownership and later independent movement separately. In live trials one resident reached an altar and walked onward. Several others cleared the mattress naturally without any rescue order. A successful teleport callback alone cannot distinguish a healthy resident from one stranded at a new location.
+
+**1326332 example.** We sampled residents in sleep state 8 on their assigned
+mattresses, advanced the clock in an offline copy and sampled them again.
+Seventeen of 18 were clear within two seconds. Ramone was still 0.80 m above
+the floor. At the next check, about 12 seconds after the change, he was at
+floor height 2 m from the bed centre. All 18 retained their beds. A separate
+wake with the construction cursor over the beds left two residents elevated
+at the last check. For a repeatable baseline, put the hammer away before dawn.
+
+**Why simulate this too?** The live game tells us where a resident landed.
+The [C test](bed-recovery/test_lifecycle.c) lets us deliberately change the
+bed owner between a query and its reply. If that late reply still moves the
+resident, the test fails. A real morning rarely gives us that exact timing.
+
+See the [recovery notes](bed-recovery/Bed%20recovery.md),
+[implementation](bed-recovery/resident_rally.c) and
+[lifecycle tests](bed-recovery/test_lifecycle.c).
 
 ## Make music without rebuilding the animation system
 
@@ -1464,7 +1628,9 @@ source in `music_start()`, and enforces the lifecycle in `music_tick()`.
 `runtime/music/shared-source/audio.c` owns playback. The performer is currently
 fixed by `SOF_VALORY_ID`: first-release music is deliberately Valory only.
 
-Playback stops on release, bedtime, disarm, session/held-seat changes and Stop.
+Playback stops on release, disarm, a session or held-seat change, or **Stop**.
+Bedtime normally ends playback. A guest already holding a gathering seat can
+[stay up](#fill-a-banquet-without-assigning-each-chair) when that rule is active.
 Missing position data mutes the source. A finite audio buffer also ends naturally
 if normal game ticks pause. Stop cancels queued music starts so an old request
 does not restart sound after the player has stopped it.
@@ -1493,11 +1659,11 @@ the separate dialogue project or requires its reflection cache and compiler.
 A narrow read-only decoder handles only the music resource types for the checked
 game-data build. The existing sampler/rendering behavior is preserved.
 
-From the source-only setup bundle, a developer or player with Node.js supporting
-Zstandard can run:
+From this repository’s root, use Node.js with Zstandard support and an
+installed copy of the supported game.
 
 ```text
-node music-setup/prepare-music.cjs --game "<absolute Enshrouded folder>" --output "<absolute new private music folder>"
+node runtime/music/shared-source/prepare-music.cjs --game "<absolute Enshrouded folder>" --output "<absolute new private music folder>"
 ```
 
 Replace the placeholders with actual paths. Node 24.22.1 was used for this test.
@@ -1521,9 +1687,9 @@ changing one version string is not sufficient support for a new layout.
 **Provenance correction:** an old research-reader comment called kfc-parser
 v0.2.0 MIT. The actual upstream
 [v0.2.0 license](https://github.com/Brabb3l/kfc-parser/blob/v0.2.0/LICENSE) is
-GPL version 3. Preserve this correction and review applicable source obligations
-before publication; a comment is not a license grant. The setup candidate carries
-`PROVENANCE.md` and makes no blanket MIT claim for the reader or combined release.
+GPL version 3. The upstream manifest specifies GPL-3.0-or-later. The reader
+and combined setup program retain those terms. See the
+[provenance record](runtime/music/shared-source/PROVENANCE.md).
 
 ### Install or remove music without replacing the rest of the mod
 
@@ -1532,9 +1698,12 @@ The next step is changing only the files needed by playback. A separate
 target is a recent `resident_controls` module. It verifies all fifteen prepared
 WAVs before changing anything and preserves previous versions in a local backup.
 
-```text
-node music-setup/install-music.cjs install --game "<absolute game folder>" --source "<absolute prepared music folder>"
-node music-setup/install-music.cjs restore --game "<absolute game folder>"
+Choose **one** command. The first installs the prepared library. The second
+undoes a previous install. Both assume an existing module in the target game.
+
+```powershell
+node runtime/music/shared-source/install-music.cjs install --game "<absolute game folder>" --source "<absolute prepared music folder>"
+node runtime/music/shared-source/install-music.cjs restore --game "<absolute game folder>"
 ```
 
 Only the fixed `lute-01.wav` through `lute-15.wav` files are managed. Other files,
@@ -1584,35 +1753,37 @@ An attractive menu still fails if it assumes the player already knows the mod.
 The successful wording explains what to equip, where to aim, and which key to
 press before exposing the full roster and diagnostic details.
 
-Our F8 instructions say to equip the Summoning Staff, choose a companion, aim at
-a chair, and use F7/F6. Gatherings explain that residents use saved seats until
-bedtime. The hint appears in the staff context, rather than advertising unrelated
-chair commands while the player holds another tool. The accepted styling uses
-original charcoal-and-gold artwork; it does not bundle the game's UI graphics.
+The staff hint appears while the Summoning Staff is selected. It names the
+selected resident, identifies the target where possible and shows available
+actions. In F8 the heading describes the current state and the button describes
+what a click will do. This distinction matters when changing the bedtime rule
+or song repeat. The panel uses original artwork.
 
 ### Show who is using the chair
 
-Equip the Summoning Staff and aim at an assigned chair. The hint names the
-companion and tells you to select them before pressing F6. If that companion
-is already selected, the hint says to press F6. When the game alone has
-reserved a chair for a known companion, the hint names the reservation.
+Read the lines separately when aiming at a chair.
 
-`update_staff_hint()` in `runtime/controller.c` compares the hovered chair
-with the current assignments and the game's reservation owner. If the chair
-is hidden by a seated resident, `sof_native_hovered_chair()` in
-`runtime/native/staff_runtime.c` can resolve the resident's exact seat from
-the cursor and verify ownership. The lookup only affects the hint. Selection,
-F6 release, and F7 chair targeting still use their existing paths.
-The controller and adapter tests cover both kinds of ownership and aiming at
-a seated resident. The updated hint still needs an in-game display check.
+- **Chair reserved by** means the game reports an owner. **Chair occupied by**
+  additionally requires the matching resident to be Sitting with this chair
+  as the current target.
+- **Assigned** reports the live staff assignment. A guest may still be on the
+  way or getting up. The saved layout is separate.
+- **Selected** identifies the resident whose request F7 or F6 will affect.
+  Check this line before releasing anyone.
 
-### Replace the companion in one chair
+[`update_staff_hint()`](runtime/controller.c) compares the current assignments
+and the chair’s owner. If a seated resident obscures the chair,
+[`hovered_chair()`](runtime/native/staff_runtime.c) can resolve the seat through
+the resident. The hint and the F7 picker both consult that lookup. The F7 picker
+also has a camera-ray fallback. The controller and adapter tests cover these
+paths. The revised presentation still needs an in-game display check.
 
-The F7 replacement candidate labels a pending request as “Queued for” and a
-native reservation as “Reserved by.” To use the same chair for someone else,
-select the new companion, aim at that chair or its seated companion, and press
-F7. The F8 seat button uses the same one-chair request. A selected companion
-with their own assignment elsewhere still needs to be released first.
+### Replace the resident in one chair
+
+Select the new resident, aim at the chair or its seated occupant and check for
+**F7 Replace with**. The F8 **Seat at aimed chair** button uses the same
+one-chair action. A selected resident who holds a seat elsewhere must be
+released first.
 
 The controller reuses the manual handoff in `runtime/controller.c`. It cancels
 a queued assignment or asks the native worker to finish the occupant's seat.
@@ -1641,23 +1812,24 @@ The complete offline suite passes, including 6,571 controller checks. In the
 installed trial, the playtester reported that the hint appeared briefly, disappeared
 after two seconds and that this timing was acceptable. Record that as accepted
 timing, not as independent proof of every pause/return and controller case.
-Cleanup showed controls off, zero assignments and music stopped; the game exited
-and the fresh continuing-world/archive/the backed-up player character hashes matched. Those are separate
-checks from hint visibility.
+Cleanup showed controls off, zero assignments and music stopped. After the
+game exited, the protected world and character hashes matched the baseline.
+Those checks were separate from hint visibility.
 
-Two framework limits mattered:
+**Historical input tests.** The following trials used EMF 0.5.0 and an
+experimental extension. The current source targets standalone EMF API 49.
+Close F8 for full gameplay input.
 
-- Stock EMF 0.5.0 windows can capture mouse and keyboard globally. Merely making a
+- Stock EMF 0.5.0 windows could capture mouse and keyboard globally. Merely making a
   panel shorter does not let input reach the native staff strip underneath.
 - The framework's internal renderer has abilities the public mod API does not
   expose. A feature in another framework is not automatically a usable EMF widget.
 
-An optional private EMF extension now caps this panel at 68% of screen height,
-starting 5% below the top, and provides scoped native input. When the optional
-capability export is absent, the mod requests the ordinary manager. This fallback
-is verified in source; current stock-core gameplay acceptance is still pending.
-The public C API table/struct sizes were kept unchanged;
-the private capability flags are not an upstream SDK promise.
+An experimental EMF extension limited this panel to 68% of screen height,
+starting 5% below the top. It also provided scoped native input. Without its
+optional capability export the mod requested the ordinary manager. Only the
+source fallback was verified at that point. Public C API table and struct sizes
+stayed unchanged. The extension is outside this repository.
 
 The first extension still blocked physical staff number keys because keyboard
 pass-through required a visible Windows cursor. Controller selection worked;
@@ -1687,33 +1859,219 @@ the change you are shipping.
 
 ## Let dialogue and new characters remain separate
 
-Seating should work without a particular story, voice or custom character. The
-separate an older ambient dialogue prototype addon contains nineteen independent ten-line pools,
-rotates them approximately every 45 seconds while residents are loaded, consumes
-each shuffled pool before reshuffling, and avoids an immediate boundary repeat.
-Its localization/content changes and runtime have their own install record.
+[Dynamic NPC Dialogue](dialogue/README.md) is a separate example for modders
+who want to change what a resident says. The Lua patcher prepares text resources.
+The C runtime rotates the available lines. Neither step requires a chair.
 
-On November 14 the playtester referred to this separate project as **Dynamic NPC Dialogue**
-and reported it 99% complete. That is a user status update, not a new acceptance
-test in the seating project. The older an older ambient dialogue prototype name and `an older ambient dialogue prototype`
-module identifier describe the implementation history; its own chat owns the
-current dialogue content and packaging.
+For a small content edit, find the existing `[Valory]` heading in
+[`MY_DIALOGUE.txt`](dialogue/mod/defaults/MY_DIALOGUE.txt). Add one remark per
+line underneath it. Keep each remark within 200 characters. For example, your
+edited section might read as follows.
 
-That is different from a seat controller and different from creating a resident.
-Do not describe captions or changing dialogue text as proof of new voices, lip
-sync, or a conversation system. Coordinate releases with that project rather
-than editing its active files from a seating update.
+```text
+[Valory]
+The wind keeps turning my sheet music.
+I can hear the forge keeping time.
+```
 
-Existing Visitor work gives us a separate native-content character pipeline.
-Ordinary seating uses an existing actor; a new summonable NPC also needs a stable
-identity, template registration, suitable appearance/animation data, persistence
-and an understood removal path. A Vuka character is a future project, not a
-finished by-product of the chair controller. A different body may need different
-animation and equipment work.
+The plain-text pack appends to the bundled lines when the assets are patched
+again. To replace a collection or choose sequential or shuffled playback, use
+the [advanced example](dialogue/mod/defaults/10-public.dialogue.txt).
+Trace the input through the [Lua pack reader](dialogue/mod/src/packs.lua),
+[C parser](dialogue/packs.c) and [playback code](dialogue/playback.c).
+Use `dnd.status` to inspect the collections. `dnd.next` requests the next
+line for loaded residents.
 
-The current supported roster is an explicit generated list, not a claim that any
-arbitrary future NPC or creature automatically works. Generalizing that roster
-and proving another musician are separate milestones.
+In [runtime 0.3.1](dialogue/runtime.c), a successful advance sets the next
+deadline 45 seconds ahead. A scan queues candidate entity numbers only when
+the previous queue is empty and at least 500 ms have elapsed since the last
+scan. Each client step processes at most one queued ID, resolving its data
+again. Changing world or session drops the old queue. The
+[adapter tests](dialogue/test_runtime.c) exercise rejected writes, shuffle
+retries and a session change with work still pending. This limits processing
+per step. Measuring the frame-time effect requires a live comparison.
+
+An older prototype had nineteen ten-line pools. Its November 14 progress
+estimate was a playtester report, with no separate acceptance test.
+Changing ambient text does not demonstrate new voice recordings, lip sync
+or a native conversation. Creating a resident also requires a stable identity,
+a registered template, appropriate appearance and animation data, and a safe
+way to persist or remove the character. Seating reads a fixed
+[roster](runtime/native/engine_build.h).
+
+### Trace Change Outfit from Talk to the renderer
+
+Suppose Gabrielle wears a Noble outfit and a Jester Hat. The player wants
+her own hair back while keeping the dress. They talk to her, choose **Change
+Outfit**, deselect **Head** and press **Apply and close**. The choice is part
+of the game's conversation. The five rows beside Gabrielle belong to an EMF
+window. The actual hat stays on a standard in-game armour mannequin. Use
+one free, loaded mannequin per resident, within 48 m. To release that
+mannequin, choose **Restore defaults** and then **Apply and close**.
+
+There are two pieces to install together. The [content patch](wardrobe-talk/mod/src/mod.lua)
+adds the conversation choice. The [staff controller](runtime/controller.c)
+responds to a selection in a configured offline Local world. Chair controls
+can stay off. The ambient dialogue mod is optional. See [setup](START%20HERE.md)
+and the [player walkthrough](docs/wardrobe.md).
+
+**1. Give the choice a lasting condition.** Start in `rescue_condition()`.
+Find the resident in `NpcCollection` and verify the preset. Use the resident's
+existing rescue flag as the option's `knowledgeRequirement` with `SimpleBool`,
+`Equals` and value `1`. A quest topic can expire after a player reads it.
+Our first attempt used a zero knowledge ID. The loader reported success and
+the game hid the option. This is why we check the menu in a running game.
+
+`conversation()` checks the template, NPC ID, preset and existing options.
+Append one entry to `NpcDialog.dialogResource.dialogOptions` and keep the
+existing order. Use separate IDs for the choice and its reply. Insert the
+new strings in sorted order in the English and fallback dictionaries.
+Leave explicit knowledge unlock operations empty.
+
+| Value for Gabrielle | What it identifies |
+| --- | --- |
+| `2051296717` | The resident across sessions |
+| `795759725` | Her expected character preset |
+| `2783916154` | The option the player selects |
+| `2683250440` | The text of the reply |
+| Current target entity | This instance of Gabrielle, resolved again on load |
+
+**2. Recognize a fresh selection.** Follow `talk_observe()` in
+[wardrobe_talk.h](runtime/wardrobe/wardrobe_talk.h). On both 1317040 and 1326332,
+`ClientPlayerInput` is 1,544 bytes. The 12 bytes at offset 412 hold the
+option, target and version. A corresponding stop record starts at 424.
+These offsets are build-specific. Preserve the executable and component
+size checks when adapting the example.
+
+Record the first versions seen for each session and player. Dispatch only
+when the choice version changes, and discard a matching simultaneous stop.
+Check the target's NPC ID, option, preset and distance. Opening the screen,
+hearing a greeting or reading the reply gives no evidence of a selection.
+Pass the session, IDs and time through `talk_queue()`. Leave engine pointers
+inside the callback that obtained them.
+
+**3. Stage a draft, then validate it again.** On the host, `talk_update()`
+waits 300 ms and drops requests older than four seconds. It checks the
+session, world binding, offline state and five-metre reach. When a row
+appears but the panel stays closed, check the world binding first. The
+content patch applies to the installation. The host also requires
+`lv_offline()` to find a completed `Host_Offline` transition in the game log.
+
+`talk_find()` collects up to 16 dressed mannequins within 48 m of the resident,
+putting the current display first. It skips displays linked to someone else.
+[Item labels](runtime/wardrobe/talk_labels.h) come from EMF when available,
+then a checked local English table, then a garment category. Matching uses
+item IDs and slots, so a missing translation cannot change ownership.
+
+Cancel, Back and X discard the draft. On Apply, `talk_apply()` checks the
+record revision. Before linking a display it also compares its pose,
+position and current stacks with the ones the player saw. Try changing a
+stack between opening and applying in a fixture. The old request must fail.
+**Restore defaults** removes the link even if the display has disappeared.
+
+**4. Save the choice and let the game dress the resident.** The five bits
+run from Head at bit 0 through Chest, Hands, Legs and Feet at bit 4.
+With five pieces on the mannequin, hiding Head gives `31 & ~1 = 30`.
+In [wardrobe_links.h](runtime/wardrobe/wardrobe_links.h), `lv_host_tick()`
+computes that visible mask from the current stock and saved exclusions.
+The client checks the actor, preset, stand and inventory again before
+publishing a snapshot. In [wardrobe_render.c](runtime/wardrobe/wardrobe_render.c),
+`draw_actor()` copies 216 bytes of selection data for one call. Each selected
+slot points to the stand and its slot index. Leaving the head reference
+untouched lets the renderer use Gabrielle's own appearance. The callback
+never writes back to her inventory, stats, hair or preset.
+
+The version 2 file holds the Local slot, world identity, resident IDs,
+stand poses and positions, and excluded slots. A valid version 1 file is
+read only when version 2 is absent. The first deliberate edit writes version
+2. A damaged version 2 stops the operation, so an old outfit cannot silently
+return. On reload, resolve new entity IDs and require one match per
+resident and stand. Compare the exact position or its saved 1/16384 m
+truncation. The client uses a coarser 1/1024 m representation for the
+already identified stand. Using that coarser grid to discover a stand on
+the host could confuse two placements.
+
+### Check the wardrobe roster offline
+
+The Lua patch, [C listener roster](runtime/wardrobe/talk_roster.h) and
+[clothing table](runtime/wardrobe/clothing_table.h) must agree. A mistyped
+option can produce a perfectly readable menu row that the listener ignores.
+Run this read-only exercise in PowerShell at the source root with Node.js 24.
+It reads the current source layout directly. If you reformat the tables,
+adjust the extraction patterns too.
+
+```powershell
+@'
+const { readFileSync } = require('node:fs')
+const assert = require('node:assert/strict')
+const read = name => readFileSync(name, 'utf8')
+const rows = (file, pattern) => [...read(file).matchAll(pattern)].map(m => m.slice(1))
+const lua = rows('wardrobe-talk/mod/src/mod.lua',
+  /npc = (\d+), preset = (\d+),\s+option = (\d+), reply = (\d+)/g)
+const choices = rows('runtime/wardrobe/talk_roster.h',
+  /\{(\d+)u,\s*(\d+)u,\s*(\d+)u\}/g)
+const bodies = rows('runtime/wardrobe/clothing_table.h',
+  /\{(\d+)u,\s*(\d+)u\},\s*\/\*/g)
+const keys = (list, n) => list.map(row => row.slice(0, n).join('/')).sort()
+assert.equal(lua.length, 13)
+assert.equal(new Set(lua.map(row => row[0])).size, 13)
+assert.equal(new Set(lua.map(row => row[1])).size, 13)
+assert.equal(new Set(lua.flatMap(row => row.slice(2))).size, 26)
+assert.deepEqual(keys(lua, 3), keys(choices, 3))
+assert.deepEqual(keys(lua, 2), keys(bodies, 2))
+console.log('13 residents, 13 presets matched, 26 distinct dialogue tags')
+'@ | node -
+```
+
+To see a failure without editing a source file, add `lua[0][2] = '0'` just
+before the assertions and run the block again. The option comparison should
+fail. This check covers agreement between tables. It cannot tell you whether
+the game will show a choice or how a hat will fit.
+
+| Test | What we learned |
+| --- | --- |
+| **Tested offline** with patched 1317040 and 1326332 resources | All 13 choices were appended. All 56 existing choices kept their order. Loraine, Mei-Yin and Captain Melville retained their crafting entries. A combined build retained the 280 ambient lines. |
+| **Simulated** in development fixtures | All 13 residents passed 31 nonempty slot masks each. Separate selection tests covered stale clicks, wrong targets, changed stock, Cancel, restoration and a restart with new entity IDs and chair controls off. |
+| **Visually verified** in the earlier offline pilot | Hannah and Gabrielle both showed a clickable native row. Gabrielle's dress and hair were visible after deselecting Head. A full restart kept her four selections and Hannah's hat. A helper opened Gabrielle's conversation, then a mouse click selected the real row. |
+| **Visually verified** in the expanded offline build | Captain Melville kept Craft. Marianne Reed opened her own panel while his mannequin was in use. His five pieces returned after a full game restart, even though the actor and display both had new entity numbers. Removing Head restored the tricorn. Restore defaults brought back his coat. |
+
+**1326332 rehearsal.** With both content patches and EMF 0.6.25 loaded,
+the Captain retained Craft above Change Outfit. We clicked the native row,
+Wear all and Apply and close. A full game restart assigned different entity
+numbers to the Captain and his mannequin. His panel still showed all five
+selections. Turning off Head restored his tricorn. Restore defaults cleared
+the link and returned his original coat. A test helper opened the conversation
+after automated E presses left the Talk prompt on screen. This verifies the
+menu selection onward. The initial keyboard interaction still needs a manual
+check. See [wardrobe evidence](docs/wardrobe.md#what-the-checks-establish).
+
+**How to check a game update.** Keep a separate profile per executable.
+For 1326332 the input fields above stayed in place, but the staff functions
+and the actor renderer moved. Adding a number to an allowlist would have
+sent calls to the old addresses. Compare the [two profiles](runtime/native/engine_build.h)
+and the [renderer checks](runtime/wardrobe/wardrobe_render.c). Verify the
+call site, the destination and the component layouts independently. The
+[English item text](runtime/wardrobe/talk_labels.h) moved inside the data
+archive even though the table contents were identical.
+
+Test the patch twice, alone and with ambient dialogue. Read back the saved
+resources and compare the original choices in order. Then click a native
+choice in an offline copy, equip a hat, quit the entire game and load the
+same copy. Remove just the hat before restoring defaults. These steps
+separate an input failure, a failed render and a lost link.
+
+The first panel test showed generic garment types for all five pieces.
+The development installation had an extra text container. The stock game
+used a different one. Reading the validated stock table fixed all five
+names on the next launch. Keep the category fallback and check the same
+items on a clean installation before depending on a resource offset.
+
+For a live check, inspect the original conversation before selecting the
+new row. Confirm the correct name on the panel, change one piece, cancel
+and reopen. Apply the same edit, leave the area, return and reload. Check
+the wardrobe again, inspect fit from several angles and restore defaults.
+Record the build and residents observed. A correct mask cannot show hair
+clipping, missing geometry or the timing of a refresh.
 
 ## Learn from native workstation interactions
 
@@ -1777,11 +2135,11 @@ in a harness, UI layout checks and audio rendering/validation.
 
 ### A sitting status can hide visible flicker
 
-On November 16, the current 0.2.12 build recalled all sixteen saved the disposable test world
+On November 16, build 0.2.12 recalled all sixteen test-world
 residents after one bounded native-availability retry. Independent checks showed
 native Sitting, the intended chair target and the correct chair owner throughout
 the sampled hold. Manual release, unchanged saved homes, cleanup and post-exit
-protected-save checks passed. **the playtester nevertheless saw Athalan and Cade bobbing
+protected-save checks passed. **The playtester nevertheless saw Athalan and Cade bobbing
 up and down.** He described it as rubber banding or flickering and had seen it
 before. We recorded a visual failure and deferred reload acceptance.
 
@@ -1926,7 +2284,7 @@ the initial position; the retained range still reports that movement. These
 offline results do not establish that a real flickering update will be captured.
 
 **November 17 live outcome: the recorder works, but the window needs care.** In
-one unattended 0.2.15 the disposable test world run, sixteen residents held and released with
+one unattended 0.2.15 run in the disposable test world, sixteen residents held and released with
 unchanged homes. The bounded recorder counted 37,254 eligible native updates,
 2,328–2,330 per resident across about 38.8 seconds, with no missing or off-seat
 pairs. It retained movement that the final snapshots alone would omit. Release,
@@ -1990,7 +2348,7 @@ its subsequent samples and range. Each resident contributed 2,040 eligible
 updates over 33.984 seconds: 32,640 total, no missing/off-seat pairs, and no
 recorded change on any root coordinate. Initial entry observations were kept in
 the log and excluded from this measurement. Native release, unchanged homes,
-cleanup, verified exit and protected-save/retained-file checks passed. the playtester
+cleanup, verified exit and protected-save/retained-file checks passed. The playtester
 missed the visual window; one agent screenshot shows part of the seated group,
 not stable rendered motion for every resident. The intermittent defect and
 current reload/visual acceptance therefore remain open.
@@ -2027,7 +2385,7 @@ adjustment works. No trial world or chair command ran in that failed launch.
 **What this accomplishes:** compare the failure while it is happening, rather
 than repeatedly reseating until everyone happens to look correct.
 
-Later on November 17, the 0.2.17 trial initially seated all sixteen. the playtester saw
+Later on November 17, the 0.2.17 trial initially seated all sixteen. The playtester saw
 Cade flicker. In a later separate recall he reported Cade, Elio and Mei-Yin
 flickering, followed by only Elio continuing. We preserved that seating instead
 of resetting it. In a fresh 28-second window, Elio's root position spanned
@@ -2044,16 +2402,16 @@ of another movement stage. It does **not** prove that every worker call was
 unchanged, identify the collision source, establish the exact oscillation
 frequency, or show that short characters are uniquely affected.
 
-The 0.2.18 prototype tests one specific possibility: the final native arrival
-check has a ten-centimetre tolerance, and a small vertical displacement may keep
-triggering correction. Its optional `sof.align.trial <npcId>` command defaults
-OFF. For one explicitly selected, owned, held seat it may substitute a call-local
-15-centimetre tolerance only at a nearly aligned horizontal position and a
-bounded vertical boundary. `sof.align.trial off`, disarm and world reload restore
-the original behavior. Copied call and adjustment counts distinguish an
-unexercised hook from an actual experiment. No collider, home or transform is
-directly changed. Source: `alignment_detour()` in `runtime/native/staff_runtime.c`
-and `sof_alignment_trial_tolerance()` in `runtime/native/seat_kernel.c`.
+The 0.2.18 prototype tested whether the final arrival check’s ten-centimetre
+tolerance could keep triggering a correction for a small vertical displacement.
+For one verified held seat, an optional command enabled a 15-centimetre
+tolerance only near horizontal alignment and within a bounded vertical range.
+The change lasted for one call at a time. Disarm and reload cleared the option.
+Copied call and adjustment counts distinguished an unexercised hook from an
+actual experiment. The trial changed no collider, home or transform directly.
+
+The public loader exposes `sof.align.inspect` for copied diagnostics. The old
+`sof.align.trial` command is outside the registered public command set.
 
 This is a private experiment, **not a demonstrated fix**. The earlier 0.2.13
 attempt required a roughly ten-centimetre horizontal error and applied no
@@ -2062,7 +2420,7 @@ If the new option increases the bobbing range, that is useful negative evidence;
 if no call is adjusted, it has not tested the proposed tolerance change.
 
 A workflow lesson: the proposed five one-minute cycles were not completed. One
-settled minute was captured, then the next seating was incomplete. the playtester asked
+settled minute was captured, then the next seating was incomplete. The playtester asked
 for short seat-and-reset attempts because he suspected entry determines the
 failure. Five subsequent requests stopped at saved-chair preflight and created
 no new seats, so none counts as a successful seating repetition. After the playtester
@@ -2073,7 +2431,7 @@ keep entry behavior separate from a long settled hold.
 
 Everyone was finally released with unchanged homes, the game quit normally,
 protected saves/retained files/audio checks passed, and regular 0.2.12 was
-restored. No saves were restored and the player's Master100% choice was retained.
+restored. No saves were restored and the player's Master volume of 100% choice was retained.
 
 ### Ten clean entries do not identify which change helped
 
@@ -2230,32 +2588,34 @@ or items while a test world is left unattended. Back up current saves and verify
 exit before replacing loaded files. Do not restore an old whole-world snapshot
 over newer play progress just to recover a mod experiment.
 
-Developer diagnostics can reduce clicking. With the checked addon loaded, these
-are useful read-only console requests:
+With the module loaded in a configured test world, use an existing preset’s
+stored ID to inspect it. For example, if you named preset 3 *Winter feast*,
+these commands read the current session and the saved chairs without issuing
+a seating request.
 
 ```text
 sof.status
-sof.scene.inspect banquet
-ui.windows
+sof.scene.inspect preset-3
 ```
 
-Replace `banquet` with a gathering created in your own test world. Our private
-saved coordinates and world identity are not portable examples. The current
-developer build refuses worlds outside its explicit test binding.
-
-For a valid, already prepared disposable scene, a bounded recall/release check is:
+Confirm the world and expected resident IDs first. For an active check on a
+disposable copy, arm the controls and issue one recall. Wait for the arm
+acknowledgment before recalling, and poll the assignment list after the
+controller has processed the request.
 
 ```text
 sof.arm
-sof.scene.recall banquet
+sof.scene.recall preset-3
 sof.list
 ```
 
-Observe actual seating, wait thirty seconds, inspect again, then finish:
+Observe actual seating, wait thirty seconds and inspect again. Request release,
+wait for the assignments to clear, then disarm and inspect the final status.
 
 ```text
 sof.release all
 sof.off
+sof.status
 ```
 
 Send dependent commands in separate steps when a native tick must complete.
@@ -2263,14 +2623,20 @@ Changing time and immediately recalling in one batch can still see the old cache
 clock. Likewise, open a song chooser, wait for its new rows, select a song, wait
 for selection, then play. Command-file acceptance alone is not completion.
 
-`runtime/check.ps1` and the native/controller/UI/content test scripts are the
-offline starting points. Earlier development builds depended on the private
-checkout's compiler and generated context. The current source-only 0.2.3 draft
-now builds and runs the complete suite outside that checkout with separately
-installed Zig 0.15.2 and Node. It needs no personal save, reflection cache or
-sibling NPC project. Set `SOF_ZIG` and `SOF_RUNTIME_BUILD_ROOT` explicitly, then run
-`runtime/check.ps1 -SilentAudioDevice`. Tests simulate many engine boundaries and
-must be labelled as such. Silent validation cannot replace a listening check.
+For the broader offline suite use the same compiler and build directory
+variables as in the [controller test](#test-a-two-chair-swap-offline) and a
+Node.js installation with Zstandard support. Run
+`.\runtime\check.ps1 -SilentAudioDevice` from the repository root. The
+[script](runtime/check.ps1) runs seating, content, music, UI and controller
+checks and links the runtime. It needs no personal save, reflection cache or
+sibling NPC project. Silent validation cannot establish audible playback.
+
+To check all three modules, use Windows x64, PowerShell 7, Zig 0.15.2 and
+Node.js 24. Run `./build-candidate.ps1 -Compiler zig` at the source root.
+The [build script](build-candidate.ps1) includes the runtime suite above,
+the dialogue tests and the bed lifecycle tests. Check the three DLL hashes
+in `build/candidate/verified-build.json` against the files you plan to ship.
+Pair the controller with the [conversation patch](wardrobe-talk/mod/).
 
 An overnight live batch is **not yet rehearsed**. First prove launch, correct
 world/character, observation, bounded activity, release and normal shutdown as a
@@ -2297,9 +2663,9 @@ observed failure stage; it does not clear every mod or identify the underlying
 cause. The system drive had about 1.07 GB free. We preserved an old generated
 music-build tree on another drive, verified all 369 file hashes, and retained its
 original path through a junction. This recovered about 5.09 GiB without discarding
-the old evidence. The next launch survived the focused trial. Although the retry
-was planned for the disposable test world, the native load log showed the disposable test world again; we
-accepted that already-authorized disposable world and recorded the actual slot.
+the old evidence. The next launch survived the focused trial. A smaller
+test world was planned, but the native log identified the same authorized
+disposable world as before. We recorded the actual slot.
 Consequently this is neither proof that a smaller world fixed the crash nor
 proof that disk space alone caused it. Keep the failed launch and successful
 retry as separate evidence.
@@ -2321,51 +2687,48 @@ record that outcome rather than claiming the menu opened or the game closed.
 
 ## Turn a test-world mod into a public package
 
-The visible banquet-and-Valory feature set is largely demonstrated. A working
-private build is not yet a public package.
+This section records how earlier candidates were assembled and tested. This
+checkout contains source, selected tests and documentation. The historical
+release scripts, binary packages and verification receipts described here
+are outside the snapshot.
 
-The release work still includes:
+For a binary distribution, check five things separately.
 
-1. **World setup:** the 0.2.0 source candidate now has explicit Local setup and
-   per-slot/identity profiles, with controller, pool, native and header checks.
-   The first packaged the disposable test world installation confirmed migration and authorization,
+1. **World setup.** The 0.2.0 source introduced explicit Local setup and
+   per-slot identity profiles with controller, pool, native and header checks.
+   The first packaged trial confirmed migration and authorization,
    but group handoff timed out twice. The later 0.2.2 captured-lease correction
    passed group handoff and held sixteen residents after one targeted retry.
    Test packaged reload and a second disposable world before calling it portable.
-2. **Music preparation:** the standalone preparation candidate now passes without
-   the sibling checkout, reflection cache or compiler. Connect it to the public
-   installation/cache workflow and finish the recorded provenance review. Do not
-   distribute game-derived WAVs, private reflection data or proprietary models.
-3. **Packaging:** use a current allowlist, neutral examples, exact supported-build
-   requirements, dependency notices and clear install/update/uninstall steps.
-   The current candidate supplies those materials and passes an isolated source
-   build. The 0.2.2 package also passed group hold and Valory music/release in Chair
-   Test. Final acceptance and public source/license review remain; old development
-   bundles are not a public archive.
-4. **Framework choice:** document stock EMF behavior and any optional paired window
-   extension. Do not silently replace someone else's installed framework core.
-5. **Final acceptance:** test the actual packaged build for installation/removal,
-   group recall/release, reload, bedtime and Valory playback/stop. Check that
-   unrelated mods and continuing saves remain intact.
+2. **Music preparation.** The standalone preparation tool passed without a
+   sibling checkout, reflection cache or compiler. Keep game-derived WAVs,
+   reflection data and proprietary models out of distribution.
+3. **Packaging.** Use an explicit list of files, neutral examples, exact
+   supported-build requirements, dependency notices and clear installation,
+   update and removal steps. A historical candidate passed an isolated source
+   build. The 0.2.2 package passed group hold and Valory playback and release
+   in a test world. Repeat the check on the actual files you distribute.
+4. **Framework choice.** Document the tested stock EMF configuration and
+   identify any extension separately. Keep the installed framework intact.
+5. **Final acceptance.** Test installation, removal, group recall and release,
+   reload, bedtime and Valory playback and cutoff. Check that unrelated mods
+   and continuing saves remain intact.
 
-First release: chairs, saved gatherings, manual release/native bedtime and
-Valory-only music. Closing F8 to change tools is acceptable. Extra musicians,
-workstations, new characters and automated daily events must not delay that
-release merely because they share the long-term vision.
+The first alpha focused on chairs, saved gatherings, manual release, native
+bedtime and Valory’s music. Closing F8 to change tools was an accepted
+limitation. Extra musicians, workstations, new characters and automated daily
+events were outside that milestone.
 
 Keep optional dialogue and character-content packs independently installable and
 versioned. NPC creation has persistent-world concerns that a temporary seating
 controller does not automatically solve.
 
-The playtester reaffirmed that quality and steady development take priority over a
-shortest-path release or a calendar target. The product division remains seating
-and Valory music, optional rotating dialogue, and later custom NPC creation.
-Original project code is now offered under **0BSD**; original documentation,
-tutorials, artwork and this Guide are offered under **CC0 1.0**, to the extent we
-control the rights. No required attribution or sharing of modifications is added
-by those original-work grants. They do not relabel game assets, quoted upstream
-material or dependencies. `LICENSING.md`, full licence texts and the delivered
-`LICENSE-MAP.json` identify coverage and source hashes.
+The [licence guide](LICENSING.md), [notices](NOTICES.md) and
+[licence texts](licenses/) describe the terms for this snapshot. Original
+project software is offered under **0BSD** and original documentation and
+artwork under **CC0 1.0**, to the extent the project controls those rights.
+These grants leave game assets, quoted material and dependencies under their
+own terms. See the [dialogue licence](dialogue/LICENSE.txt) for that project.
 
 The music resource reader conservatively retains **GPL-3.0-or-later** because of
 its recorded Brabb3l/kfc-parser reading research/logic lineage. Its full preferred
@@ -2377,24 +2740,26 @@ notices stay with their portions. This is the November 16 resolution of the olde
 pending reader decision, not permission to apply one blanket licence to upstream
 work. AI programming/writing assistance is disclosed plainly.
 
-The package checker rejects missing or modified licence texts, omitted coverage,
-false grants and licence-map hashes that differ from delivered source. Preparing
-these records does not publish the mod or create a remote repository.
+### Historical package checks
 
-**Include this exact guide with every mod package.** Maintain one canonical file
-beside the mod and copy it into staged packages; do not edit a separate package
-version by hand. Include the same file in the future public GitHub repository.
-Check the packaged bytes against the canonical file before publishing. There is
-no public repository or release archive established by this edition.
+The November candidate’s package checker rejected missing or modified licence
+texts, omitted coverage, incorrect grants and hashes that differed from the
+delivered source. Its `LICENSE-MAP.json` belonged to that candidate. When
+packaging a revision, keep a single canonical guide, copy it into the staged
+bundle and compare the bytes before distribution.
 
-The current staging entry point is `runtime/release/stage-release.cjs`; the old
-`stage-package.cjs` preserves a historical 0.1.0 test bundle and should not be used
-as the current release recipe. The new stager requires a checked DLL and source
-snapshot, rejects an existing output folder, copies fixed files only, neutralizes
-example world identities, and includes this exact Guide. `check-package.cjs`
-verifies every listed file, rejects extra files and private bindings, and checks
-that the game payload contains only the resident_controls module and UI images.
-It never installs or replaces an EMF core.
+The historical `stage-release.cjs` replaced an earlier 0.1.0 test recipe.
+It required a checked DLL and source snapshot, refused an existing output
+folder, copied fixed files only and neutralized example world identities.
+Its checker verified every listed file and rejected extras and private bindings.
+The game payload included the resident controls module and original UI images.
+It left the EMF core untouched.
+
+Use the [music scripts](#prepare-music-without-the-development-checkout)
+directly for a local installation. For distribution,
+[`stage-setup.cjs`](runtime/music/shared-source/stage-setup.cjs) now copies
+the six music tools and their notices to a new folder without the historical
+packaging helpers. The player ZIP contains the whole source tree with this guide.
 
 **A useful failed packaging check:** the first isolated build found an omitted
 resident-name header. An include-closure scan also found a missing synthetic-audio
@@ -2431,12 +2796,11 @@ project. These checks still do not prove the packaged game behavior.
 
 ### Prepare a repository without publishing the development folder
 
-A separate source tree lets other developers build the mod without receiving our
-test worlds, private bindings or extracted audio. `runtime/release/stage-source.cjs`
-copies the checked candidate's fixed source list, the packaging tools and this
-exact Guide into a new folder. It creates a README, contributor instructions,
-ignore rules and a file-hash manifest. It does not initialize Git, create a remote,
-upload files, install the mod or grant a blanket license.
+A separate source tree lets other developers build the mod without receiving
+test worlds, private bindings or extracted audio. The historical
+`stage-source.cjs` copied an explicit source list, the packaging tools and
+this guide into a new folder. It generated a README, contributor instructions,
+ignore rules and a manifest with file hashes. Publishing remained a separate step.
 
 The November 13 source-only 0.2.3 draft passed the complete isolated suite,
 including 6,507 controller checks. Its package-check fixtures also reject private
@@ -2446,10 +2810,10 @@ are supplied from the developer's own record rather than embedded in a checker
 that would itself be published. These checks are useful safeguards, not a claim
 that an automated scanner can settle provenance or identify every possible secret.
 
-The Guide in a frozen candidate records that milestone's knowledge. When the
-canonical Guide changes, stage a new candidate; do not quietly replace the copy
-in an already reviewed package. Licensing review and remaining live acceptance
-still apply to this source draft. No public repository has been created.
+A frozen candidate records what was known at that milestone. When the
+guide changes, stage a new candidate and keep the reviewed copy intact.
+The November source draft still needed licence review and live acceptance
+at the time of that trial.
 
 ## Catalog the game's existing NPC behaviors
 
@@ -2466,15 +2830,15 @@ alone cannot identify the native state or audio source.
 
 ### What we can see in a native conversation
 
-**Checked on disk, November 24, 2026.** The installed Enshrouded executable
-matched the mod's supported 1287369 hash in `runtime/native/engine_build.h`.
-We read that file's reflection records and located the current ECS callbacks
-through their registered names. The older EMF notes supplied leads. The
-executable supplied the field layouts, state values and code checks below.
+**Checked on disk, November 24, 2026.** The installed executable matched the
+then-supported **1287369** build. Its reflection records and registered ECS
+callback names supplied the field layouts, state values and checks in this
+section. The older EMF notes supplied leads. Recheck all offsets before using
+them on another executable, including the current seating target **1326332**.
 [EMF engine map and reflection references](https://github.com/matenm/emf-enshrouded/blob/main/docs/ENGINE_MAP.md)
 
 - `find_npc_to_npc_interactions` walks the native nearby list in
-  `DynamicActiveNpcState`. The current code checks both residents for
+  `DynamicActiveNpcState`. That build checks both residents for
   `ReadyForInteraction`, no assigned social target, and elapsed attempt timing.
   It looks up live transforms and proposes a point based on their midpoint for
   a path-grid check. The exact neighborhood cutoff and preference between
@@ -2482,7 +2846,7 @@ executable supplied the field layouts, state values and code checks below.
 - The NPC worker checks for a social target and nonzero social phase. The
   checked interrupt branch accepts Idle (3) or Roam (7), sets
   WantsToSocialize (4), sets the target, and enters GoToTarget (6). The EMF AI
-  notes describe arrival into NpcSocializing (11). The current binary reflects
+  notes describe arrival into NpcSocializing (11). That binary reflects
   state 11 and has a separate `npc_socializing` program. Its target data has
   participant slots, a last speaker, a greeting mask, and speaking/reacting
   phases. Resident templates have greeting, talking and reaction sequence
@@ -2508,7 +2872,7 @@ executable supplied the field layouts, state values and code checks below.
 The checked executable registers `actor_voiceover_events`, and the EMF program
 map links this client path to `ClientActor`, the action-sequence registry, and
 the voice/FX systems. There is also a separate `play_dialog_voiceover` program
-for player dialog options. The current binary reflects separate greeting
+for player dialog options. That binary reflects separate greeting
 timers in `DynamicNpcState`. Server social state, player greetings and dialog
 can therefore be investigated separately. Start by correlating the chosen
 actor sequence with a timed vocalization and its client sound or voice cue.
@@ -2551,12 +2915,15 @@ two-resident handshake and cleanup that keep these slots consistent.
 
 ### Save a guest's original situation before a visit
 
-The first temporary-visit prototype captures one loaded guest through
-`sof.visit.snapshot <persistent npcId>`. Use a configured disposable Local
-world and run it before gathering the resident. The command in
-`runtime/controller.c` checks the current world and resident, and refuses an
-active mod-owned chair assignment so a banquet seat cannot become the recorded
-origin. Calling the command moves nobody.
+**Historical prototype.** The public controller rejects visit and return
+requests. See [`test_excluded_visits()`](runtime/tests/test_controller.c).
+The prototype’s `sof.visit.snapshot` command and visit buttons are unavailable
+in this snapshot. The design is recorded here because a saved home, a current
+position and an interrupted task answer three different questions.
+
+The prototype captured a loaded guest before a gathering. It verified the
+world and resident, then refused any active mod-owned chair assignment so a
+banquet seat could never become the recorded origin. Capture moved nobody.
 
 The separate JSON record beside that world's arrangement profile holds the
 resident ID, fixed-point position, rotation, saved home, and roaming settings.
@@ -2566,44 +2933,33 @@ for diagnosis. Those observations cannot safely recreate a previous task on
 their own. The writer flushes a temporary file and publishes it without
 replacement, so a later capture cannot overwrite the original.
 
-The development-sprint candidate adds **Visit here** and **Return guest** in
-F8. Enable controls, stand on clear ground, and select an awake, unoccupied
-resident 2–25 m away. The controller writes a separate pending-return record
-before inviting them. The native adapter uses the existing Reset event and
-home repair for both moves. During the visit, the verified guest can roam
-near the venue with a temporary radius adjustment. Bedtime still takes
-priority. The first version handles one active guest at a time.
+The experiment handled one awake, unoccupied guest at a time, 2–25 m from
+the player. The controller recorded a pending return before inviting them.
+Both moves used the native Reset event and home repair. A temporary radius
+adjustment let the guest roam near the venue. Bedtime retained priority.
 
-To end the visit, select that guest and choose **Return guest** while within
-30 m of them and of the saved origin. Any temporary chair is released first.
-The controller clears the record only after observing the original position
-and saved home/range values. After a reload, the same control can reopen the
-record for a loaded guest. A missing resident, unconfirmed move, or changed
-home keeps the record available for a later attempt. The native adapter
-recognizes the recorded temporary home if the session ended mid-summon.
-Unloaded regions and travel between distant Flame Altars remain unverified.
-Offline fixtures covered both moves, home repair and reload recovery. Exact
-prior tasks and departure visuals are outside this implementation.
+Returning required the player to be within 30 m of both the guest and the
+saved origin. Any temporary chair had to be released first. The record
+remained until the original position, saved home and roaming settings were
+observed together. If the session ended mid-summon, the adapter recognized
+the recorded temporary home.
 
-**November 24 candidate update.** When you reload a configured Local world
-during a Visit, F8 now names the guest with a pending return. Enable resident
-controls to resume. Recovery waits for the guest to be loaded, awake and free,
-with you within 30 m of both the guest and the saved origin. An occupied chair
-can wait for its ordinary release. If the guest is already home, the controller
-can acknowledge the return without issuing a second move. An unconfirmed move
-keeps the record on disk and leaves **Return guest** available for a manual retry.
-The controller and native adapter passed offline reload and relocation tests.
-This candidate still needs a disposable-world gameplay trial.
+The November 24 update showed the pending guest after a reload and waited
+for a loaded, awake, available resident before resuming. A resident already
+home needed no second move. An unconfirmed move left the record available
+for retry. Offline fixtures covered both moves, home repair and reload
+recovery. Live movement, distant unloaded regions, prior tasks and departure
+visuals remained unverified.
 
 ### Fill a banquet without assigning each chair
 
-**Keeping a gathering overnight (November 26 candidate).** In F8 → Gatherings,
-**Ignore Bedtimes During Gatherings** starts off and is saved for the current
-world. Recall or Auto-Seat marks the accepted assignments, including a held
-chair adopted by Recall. The exception starts when the participant is seated.
-An ordinary F7 sitter still leaves at bedtime. Valory can keep playing while
-her gathering seat is held. Release Everyone ends the gathering, and the saved
-preference applies to the next gathering. A world reload requires a fresh Recall.
+In **F8 → Gathering**, the default message is **Guests follow normal bedtimes**.
+Choose **Let invited guests stay up** to allow an overnight gathering. The rule
+is saved for this world. It applies to held gathering seats from a layout load
+or confirmed preview, including a seat adopted during recall. An ordinary F7
+sitter still leaves at bedtime. Already sleeping residents are skipped.
+Valory may keep playing in a held gathering seat. **Release everyone** ends
+the gathering without erasing the rule. After a reload, load the layout again.
 
 The controller records the preference separately from the arrangement. The
 native assignment pool and worker consult the same bedtime rule. Offline tests
@@ -2617,55 +2973,56 @@ stopped the song, and a second Recall skipped all 16 for bedtime. This trial
 checked the transition and a short nighttime hold. A dusk-to-dawn run and a
 reload of the saved preference remain separate checks.
 
-For music during the gathering, seat Valory and open **F8 → Music**. Check
-**Put Song On Repeat** and play a tune. It repeats while she holds her seat.
-Uncheck the box to finish the current tune, or choose **Stop music** to end
-it immediately. Release and bedtime also end the performance.
+For music, seat Valory and open **F8 → Music**. Use **Choose song**, then
+**Play**. **Repeat song** changes the status to **Song repeats**. Use **Play
+once** to let the current tune finish or **Stop** for immediate silence.
+Releasing Valory ends playback.
 
-In the candidate, open **F8 → Gatherings → Choose Auto-Seat guests** to pick
-who to invite. The list starts with everyone included. **Select all** restores
-that default and **Clear all** gives you an empty list to build from. Unloaded
-residents stay on the list so you can invite them later. Auto-Seat skips them
-until the game loads them and they are available.
+Open **F8 → Gathering → Choose guests** to pick who to invite for a preview.
+Everyone starts included. **Select all** restores that default. **Clear all**
+gives you an empty list to build from. Residents marked **Away** stay on the
+list. The planner skips them until the game loads them and they are eligible.
 
 The checklist is saved beside the world's arrangement profile, keyed by world
 identity and stable resident IDs. This lets the setting survive a reload and
 keeps older arrangements compatible. An unreadable list pauses Auto-Seat until
 you choose a new list. A failed write leaves the previous selection active.
 
-Choose **Auto-Seat new venue** and aim down at the centre of your floor. The
-HUD shows the destination, the six-metre radius, how many chairs are usable,
+Select a numbered slot under **Saved seating** and choose **Preview seating
+for preset** with that number under **Gathering**. Aim down at the centre of
+your floor. The HUD shows the destination, six-metre radius, usable chair count
 and how many guests can be matched. Press **F9** to confirm. The controller
 checks the plan again before moving anyone. If the chairs or guests have changed, it shows a new
 preview and waits for another confirmation. **F8** cancels. The preview does
 not reserve chairs, and it scans at most twice per second while aiming, with
 a fresh check on confirmation.
-The camera ray meets a plane at the player's feet, so aim from the same floor
-as the chairs. This approximation does not detect walls. The height filter
-and the current Recall setting both apply. Existing held assignments and
-matching saved seats for the selected venue are preferred. Free residents and
+The camera ray meets a plane at the player’s feet. Aim from the same floor.
+This approximation does not detect walls. The centre must lie within 15 m
+of the player. Chairs must fall within 6 m horizontally and 1.25 m vertically
+of that centre and satisfy the player-to-chair search range. The planner
+prefers existing held assignments and matching saved seats at the venue.
 chairs are assigned in a repeatable order, with one resident per usable chair.
 Release a gathering first if you want its seated guests to fill a second venue.
 
-`plan_auto_seats()` in `runtime/controller.c` sends the result through the
-normal independent Recall queue. The report counts attempted, accepted, and
-confirmed seats. If any residents sit, their confirmed chairs are saved in
-a numbered **Auto Banquet** arrangement for later Recall. For example, create a
-venue at the long table, then create a second at the stage. Each gets its own
-entry in Gatherings. To refresh the first, select its entry and choose
-**Update selected venue** before aiming at the long table again. The original
-unnumbered **Auto Banquet** can be selected and updated the same way.
+In [`controller.c`](runtime/controller.c), `plan_auto_seats()` builds the
+preview. Confirmation sends the plan through the normal recall queue.
+`finish_auto_seats()` reports attempts, accepted requests and confirmed seats.
+Only confirmed seats become new entries in the selected layout.
 
-`choose_auto_venue()` selects an unused ID for a new venue or uses the ID of
-the selected Auto Banquet. `finish_auto_seats()` writes only that arrangement
-through the existing scene save path. Updates keep previous assignments for
-skipped residents unless a confirmed assignment now uses their chair. With
-zero confirmed seats, every saved arrangement keeps its previous contents.
-Venue slots share the existing limit of 24 arrangements per world and the
-48-seat limit per arrangement. Offline tests saved two rooms, reloaded the
-profile, and updated one while a guest was unavailable. They also checked
-the original unnumbered slot and that the F8 update goes to the selected venue.
-The in-game preview and actual seating still need a disposable-world check.
+**Preview and replace have different effects.** Suppose you saved a table
+for three and only two guests are available. A confirmed preview updates
+their two seats and keeps the absent guest’s place if nobody took that chair.
+A full **Replace saved seating** records just the held seats, dropping the
+third guest. With zero confirmed seats a preview leaves the layout untouched.
+
+For older arrangements, `choose_auto_venue()` can allocate a numbered
+*Auto Banquet* entry or reuse the selected one. Select a previous entry
+under **Older seating** and choose **Preview new seating** for a new venue.
+**Add to saved seating** updates an existing *Auto Banquet* venue. These
+entries share the 24 older arrangement slots separately from the ten presets.
+[Offline tests](runtime/tests/test_controller.c) cover two rooms, profile
+reload, an unavailable guest and changed plans at confirmation. The current
+preview still needs a live check.
 
 ### Keep a record of native behaviors
 
@@ -2686,36 +3043,36 @@ A fireworks group photo with coordinated reactions remains a later idea.
 
 ## Find the implementation
 
-| File or folder | What to learn there |
-| --- | --- |
-| `runtime/controller.c` | Queued actions, scene preflight, recall handoff, session reset and Valory's audio lifecycle. |
-| `runtime/native/seat_kernel.c` | Small native seating, hold, release and sleep-window functions. |
-| `runtime/native/home_guard.c` | Coordinates-only conditional home preservation after a native summon; one nearby-chair 0.2.6 live trial passed, with group/distance/reload limits above. |
-| `runtime/native/staff_runtime.c` | Checked engine adapter, staff selection, NPC worker integration, reservation recovery and diagnostics. |
-| `runtime/native/assignment_pool.c` | Bounded per-resident assignments, deadlines and lifecycle. |
-| `runtime/native/staff_runtime.c`, `SofWorkerSample` in `assignment_pool.h` | Before/after worker observations. The 0.2.9 scratch-origin hypothesis was rejected; 0.2.10 reads saved-home bits and records the scoped radius, with the focused distant-seat/bedtime pass above. |
-| `runtime/target_model.c` | Saved chair descriptions, matching, padding compatibility and world-header identity checks. |
-| `runtime/content/` | External JSON validation, scene/schedule data and optional dialogue selection. A data action named `work` is not a working station executor. |
-| `runtime/ui/` | Readable staff hints, copied summaries, structured F8 controls and original artwork. |
-| `runtime/music/shared-source/` | Local tune rendering, catalogue validation, owned audio source and test harnesses. |
-| `runtime/music/shared-source/audio_settings.c` | Read-only saved audio levels, active Steam-account lookup, coherent file reads and bounded caching; 0.2.8 saved Effects mute/restored playback passed live, with the limits above. |
-| `runtime/emf-window-support/` | Optional EMF source patch, reproducible build helper, layout/input tests and notices. |
-| `runtime/release/` | Current fixed-file package recipe, package checker, player setup/removal instructions and pending distribution notices. |
-| `runtime/world_binding.c`, `runtime/music/shared-source/configure-world.cjs` | Explicit Local setup, actual save-header checks and separate arrangement profiles in the 0.2.0 candidate. |
-| `runtime/test_binding.h` | Historical private binding used by older builds. The current source no longer includes it; omit it from release packages. |
-| `runtime/native/engine_build.h` | Pinned executable identity, component layouts and explicit supported roster. |
-
-Private evidence pointers and raw logs remain development material. Publish
-sanitized explanations and required original source, not an entire workspace of
-saves, assets, caches and experiments.
+| Source | What to follow | Related checks |
+| --- | --- | --- |
+| [Controller](runtime/controller.c) | Queued requests, saved layouts, reservation handoff, session reset and Valory’s audio lifecycle | [Controller scenarios](runtime/tests/test_controller.c) |
+| [Chair kernel](runtime/native/seat_kernel.c) | Native seat, hold, release and sleep-window functions | [Transition tests](runtime/native/test_seat_kernel.c) |
+| [Home guard](runtime/native/home_guard.c) | Conditional restoration of saved coordinates after a summon | [Home tests](runtime/native/test_home_guard.c) |
+| [Staff adapter](runtime/native/staff_runtime.c) and [build guard](runtime/native/engine_build.h) | Executable identity, roster, cursor, worker and reservation checks | [Adapter harness](runtime/native/test_adapter.c) |
+| [Assignment pool](runtime/native/assignment_pool.c) and [worker samples](runtime/native/assignment_pool.h) | Deadlines, release reasons and copied before/after observations | [Pool tests](runtime/native/test_assignment_pool.c) |
+| [Target model](runtime/target_model.c) | Chair fingerprints, orientation, legacy padding and ambiguity | [Matching tests](runtime/test_target_model.c) |
+| [World binding](runtime/world_binding.c) and [setup](runtime/music/shared-source/configure-world.cjs) | Local save headers and per-world arrangement profiles | [Binding](runtime/test_world_binding.c) and [setup fixtures](runtime/music/shared-source/test-configure-world.cjs) |
+| [Content](runtime/content/content.c) | JSON validation, scene data and schedule parsing. A parsed action alone provides no executor. | [Content tests](runtime/content/test_content.c) |
+| [Staff UI](runtime/ui/ui.c) and [rename dialog](runtime/ui/preset_dialog.c) | Copied summaries, confirmation, stale clicks and lifetime of a name edit | [UI tests](runtime/ui/test_ui.c) |
+| [Music](runtime/music/shared-source/) and [audio settings](runtime/music/shared-source/audio_settings.c) | Local tune rendering, saved audio levels, distance and playback | [Audio and setup checks](runtime/music/shared-source/check.ps1) |
+| [Dialogue](dialogue/) | Text packs, playback and queued client updates | [Pack tests](dialogue/test_packs.c) and [runtime tests](dialogue/test_runtime.c) |
+| [Change Outfit](wardrobe-talk/mod/src/mod.lua) and [wardrobe runtime](runtime/wardrobe/) | Rescue condition, native selection, panel draft, persistent display link and draw-local references | [Roster exercise](#check-the-wardrobe-roster-offline) and [F8 fallback tests](runtime/ui/test_ui.c) |
+| [Bed recovery](bed-recovery/resident_rally.c) | Ownership, approach and landing checks | [Lifecycle tests](bed-recovery/test_lifecycle.c) |
 
 ## Keep the discoveries and their history
 
-This timeline preserves lessons even when later work succeeds:
+The guide began on November 13, 2026. Earlier entries describe the builds
+and unresolved questions of their day. On November 17, ten clean entries
+made 0.2.18 a candidate after earlier trials captured visible vertical
+flicker. Its optional 15 cm adjustment never activated. The November 21
+checkpoint kept the tested DLL, documented the intermittent issue and
+left same-session reload and stock EMF startup open for that version.
+See [the current build scope](#choose-a-starting-point) before reproducing
+a dated trial.
 
 | Date or milestone | Discovery and outcome |
 | --- | --- |
-| November 17, ten clean entries | Two 0.2.18 five-entry batches had human-confirmed no flicker and unchanged Elio root windows. The arrival hook recorded real calls, but the 15cm option stayed OFF with zero adjustments. Clean behavior is verified; a tolerance fix is not. Emily's first-batch departure coincided with a precisely observed current-zero approach-cache refusal; the second batch had no availability refusals. Both closed-game audits/restorations passed. |
+| November 17, ten clean entries | Two 0.2.18 five-entry batches had human-confirmed no flicker and unchanged Elio root windows. The arrival hook recorded real calls, but the 15 cm option stayed OFF with zero adjustments. Clean behavior is verified; a tolerance fix is not. Emily's first-batch departure coincided with a precisely observed current-zero approach-cache refusal; the second batch had no availability refusals. Both closed-game audits/restorations passed. |
 | November 17, preserved flicker | In 0.2.17, human reports and a fresh window isolated sustained Elio flicker after Cade/Mei-Yin settled. Twelve samples retained a repeating seven-level vertical sequence spanning 10.034 cm, with valid Sitting/target/owner. Before/after positions were equal in those sampled worker calls, so another movement stage is a lead, not an established cause. Cleanup, normal Quit and post-exit audits passed. 0.2.18 prepares a default-off, reversible one-resident arrival-boundary experiment; no fix claimed. |
 | November 17, reload refusal | 0.2.16 held/released sixteen before a successful same-process menu reload. On reload, a single bounded retry recovered Oswald but Emily still failed native availability. Cleanup, homes and post-exit protected/retained/audio checks passed. Current reload acceptance failed. 0.2.17 adds read-only copies at the actual availability call to distinguish template, owner and approach-cache gates; no cause or fix is claimed yet. |
 | November 17, separate-window live pass | 0.2.16 matched sixteen new window numbers after a ten-second entry delay. Each recorded 2,040 eligible updates over 33.984 seconds; all roots stayed unchanged, with no missing/off-seat pairs. Released cleanly; homes/protected saves/retained files passed. Player missed visual observation. Restored regular 0.2.12 and preserved his confirmed Master change to 100%. This verifies the recorder, not an intermittent-flicker fix or reload acceptance. |
@@ -2726,7 +3083,7 @@ This timeline preserves lessons even when later work succeeds:
 | November 17, read-only comparison | 0.2.14 held/released sixteen native seats with unchanged homes. Four copied samples per resident over 32.984 seconds showed unchanged roots, absent optional alignment pointers and common flags of zero or four. No bobbing was captured, so no flag correlation or fix is established. Closed-game protected/retained/audio/framework checks passed; restored tested 0.2.12 payload without restoring saves. |
 | November 17, failed alignment prototype | Corrected 0.2.13 loaded after an initial safe byte-guard refusal. Cade still moved vertically by 0.083618 m; every recorded adjustment count was zero, so the proposed tolerance was not exercised. Archived and withdrew the hook. During the earlier prolonged live window the disposable tester died after measurement; cause unknown. Preserved post-trial files and restored only verified disposable character/world files from their pre-trial backup. Ordinary progress was untouched. |
 | November 17, autonomous workflow | Reused supported Computer Use and the existing finite gamepad tools to load and navigate the backup tester without manual clicks. A verified spawn/camera-specific 12.8-second route reached the banquet preflight in about 26 seconds; all sixteen saved descriptors matched. Cleanup was acknowledged before supported Alt+F4 shutdown, with Master kept at the player's zero. A phase timeout alone cannot close the application: keep navigation, setup and shutdown within the live-window budget and finish shutdown before offline analysis. |
-| November 16, current sixteen-seat visual failure | 0.2.12 matched all saved chairs, reached sixteen native held seats after one bounded availability retry, held at least 30 seconds, and released with unchanged homes and a passing post-exit audit. the playtester saw Athalan and Cade bobbing vertically. Preserved the telemetry pass and visual failure separately; reload was deferred. Added copied-position sampling and evidence checks that prevent a native-state pass from erasing a rendering failure. Cause and fix remain unknown. |
+| November 16, current sixteen-seat visual failure | 0.2.12 matched all saved chairs, reached sixteen native held seats after one bounded availability retry, held at least 30 seconds, and released with unchanged homes and a passing post-exit audit. The playtester saw Athalan and Cade bobbing vertically. Preserved the telemetry pass and visual failure separately; reload was deferred. Added copied-position sampling and evidence checks that prevent a native-state pass from erasing a rendering failure. Cause and fix remain unknown. |
 | November 16, source and distribution preparation | The current extracted package passed setup/music/update/removal rehearsal in an isolated fake installation. Delivered source rebuilt with the full suite passing; runtime PE sections matched the tested DLL exactly, with whole-file differences confined to linker timestamp/build identity. Applied original-code 0BSD and original-documentation CC0 with a hashed licence map; retained upstream reader GPL and EMF/compiler notices. No framework was replaced and nothing was published. Native fresh-install and standard-framework acceptance remain. |
 | November 13, 0.2.5 home audit | Resumed quality work after release planning. Source inspection distinguished staff Reset relocation from chair FinishTask release. Added read-only home/range inspection and fake-world tests without restoration writes, new hooks or activity changes. The before/after game comparison remains untested. |
 | November 13, 0.2.5 live home comparison | Valory's saved home moved 4.893 m during the native staff summon and remained changed after confirmed chair release/idle. Roaming settings stayed unchanged. Cleanup, exit, fresh protected-save comparisons and retained mod/framework files passed; no native fault was logged. No group, reload, bedtime or music acceptance was added by this focused test. |
@@ -2734,7 +3091,7 @@ This timeline preserves lessons even when later work succeeds:
 | November 14, evidence automation | Added a read-only trial-log checker with chronological evidence requirements. Synthetic logs pass the intended case and reject stale cleanup, changed identities/homes, incomplete phases and native faults. The earlier 0.2.5 home-changing trial is rejected as expected. The installed 0.2.6 binary is unchanged; its interrupted launch is not a gameplay pass. |
 | November 14, background reliability work | While the playtester played, fixed the repeated-setup branch's skipped final game/header/INI guards, and strengthened package DLL/version, exact-filename and backup-artifact checks. Fake-world/package fixtures pass. No live controls, saves or installed files were changed. A passive current-session log separately confirmed 0.2.6 module startup and Local9 loading; home preservation remains untested. |
 | November 14, 0.2.6 focused home trial | In disposable Local7, tracked restoration was exercised and exact before/held/after home bytes matched. Native holding lasted 100.951 seconds; release returned to Idle without a chair reservation. Music ended naturally. Final controls, seats, pending home writes and audio were clear. This is a narrow telemetry pass; new human pose/audio, full-group, reload, bedtime and distant-home acceptance are separate. |
-| November 14, separate music replay and exit | the playtester confirmed the seated lute pose and audible tune with background music off. Intentional mid-tune release stopped audio in 28 ms; home bytes stayed unchanged. This release returned 101 and later native activity targeted a different chair, so it is not a second clean Idle proof. Post-exit protected-save and retained-file checks passed. SFX-slider integration was requested and remains unimplemented. |
+| November 14, separate music replay and exit | The playtester confirmed the seated lute pose and audible tune with background music off. Intentional mid-tune release stopped audio in 28 ms; home bytes stayed unchanged. This release returned 101 and later native activity targeted a different chair, so it is not a second clean Idle proof. Post-exit protected-save and retained-file checks passed. SFX-slider integration was requested and remains unimplemented. |
 | November 14, GPU retry and evidence preservation | First launch failed with GPU device loss before gameplay commands. Preserved and hash-checked 369 old build artifacts on another drive, retaining their old path. Retry succeeded in the same disposable village despite a planned smaller-world test. GPU root cause remains unknown. |
 | November 15, release observation | Source review confirmed the server scan already releases mismatched native targets/states/owners; a false timer-refresh return is not ignored indefinitely. Added copied state/target/reason at the release worker and a retained trigger, with no new seating policy. Offline kernel/pool/adapter checks pass; live diagnosis remains pending. |
 | November 15, two-cycle live release observation | In Local8, one result 101 was observed after native AI had already left Sitting between the before/after snapshots; another cycle issued FinishTask with result 100. Both reached Idle, kept home/range bytes unchanged and exercised restoration. Timed music cutoff was 12 ms. Final mod controls, seats, home claims and audio were clear. This explains a reproduced symptom without retroactively inventing the old replay's missing state. |
@@ -2766,17 +3123,32 @@ This timeline preserves lessons even when later work succeeds:
 | November 13, captured-lease candidate 0.2.2 | Added a specific native lease handoff using the existing conditional worker cleanup. Offline checks reproduce a different current target, preserve that activity and foreign owners, and cover multiple leases, cancellation, identity/session changes and faults. The complete suite passes with 6,471 controller checks. Live acceptance remains pending. |
 | November 13, packaged 0.2.2 trial | Captured-lease handoff succeeded. Fifteen seated first pass; a targeted second Recall seated Emily while retaining the others. All sixteen held at least 114 seconds. Human-confirmed Valory lute pose/music, natural clip end, 11 ms release cutoff, independent release and final zero-assignment cleanup passed. Protected saves/framework matched and no native fault was logged. One initial availability refusal remains; cached offset timing is an unproven possible cause. Menu-helper interruption prevented proof of unattended loading/quitting. |
 | November 13, source-only 0.2.3 draft | Added read-only native cache-age/foreground evidence without changing seat availability or adding automatic retries. The complete suite passed from the isolated 77-file source-only repository draft, including 6,507 controller checks. Package fixtures cover private paths/identifiers and manifest metadata, hashes, extra files, traversal and Guide equality. The new diagnostics are not yet accepted in-game; no remote or publication was created. |
-| November 13, copied-village 0.2.3 trial | Created a backed-up Local7 copy of the latest continuing village. Its first load changed identity and was refused safely; explicit closed-game setup refresh allowed the next load. Old the disposable test world targets failed to match the changed layout. Agent and player assignments produced an eight-seat capture, audible Valory music and acknowledged release/disarm. The player ended the trial before new-group recall, reload and bedtime; the final status query was blocked by an approval-review usage limit. the backed-up player character's ordinary autosave was preserved. |
+| November 13, copied-village 0.2.3 trial | Created a backed-up Local7 copy of the latest continuing village. Its first load changed identity and was refused safely; explicit closed-game setup refresh allowed the next load. Older test-world targets failed to match the changed layout. Agent and player assignments produced an eight-seat capture, audible Valory music and acknowledged release/disarm. The player ended the trial before new-group recall, reload and bedtime; the final status query did not run. The character’s normal autosave was preserved. |
 | November 13, read-only setup check | Added `configure-world.cjs --check` with missing/stale/profile/empty-gathering guidance. Fixtures prove no file/directory changes and refusal during a concurrent header change. Actual checks reported the copied world's stored profile and left the continuing Local9 world unconfigured. Native source and DLL were unchanged; new setup tooling uses focused verification rather than claiming a new native-suite run. |
 | November 13, public source receipt correction | Example identities were neutralized correctly, but the public verification source list still described the development example bytes. Staging now derives that list from delivered source files, and a regression refuses an inconsistent receipt even when its outer manifest hash is updated. Private build receipts and frozen historical packages were retained. |
 | November 13, menu-hint candidate 0.2.4 | User reported the staff hint covering the pause-menu Quit button. Added presentation-only suppression using the existing native-menu cursor proxy, with restoration and conservative hiding on pointer-read failure. The complete suite and DLL link pass, including 6,571 controller checks. No extra input interception, native seat change or live installation; mouse/controller visual acceptance remains pending. |
-| November 13, installed hint-only trial | Computer Use selected LOCAL a backup tester and Local7 the disposable test world and started it offline; the playtester handled travel to the table. He reported a two-second hint disappearance and accepted the delay. Exact pause/return/controller cases were not isolated. No seating or music trial was added. Stop/disarm, zero assignments, music stopped, normal exit and three protected-save comparisons passed; profiles/music/framework were unchanged. |
+| November 13, installed hint-only trial | The offline trial used a backup character and a disposable Local 7 world. The playtester travelled to the table. He reported a two-second hint disappearance and accepted the delay. Exact pause/return/controller cases were not isolated. No seating or music trial was added. Stop/disarm, zero assignments, music stopped, normal exit and three protected-save comparisons passed; profiles/music/framework were unchanged. |
 | November 13, retained compiler notices | Added exact Zig 0.15.2 and bundled mingw-w64 notice files to both binary and source staging, with pinned hashes and missing/changed-file fixture checks. Both matched pinned upstream source byte-for-byte. This preserves notices; original-contribution terms, parser terms and applicable runtime-file exceptions still need a publication decision/review. |
 
-At each meaningful milestone, update the current-status table and add a dated
-entry. Preserve an important rejected hypothesis and explain what replaced it;
-do not silently turn a past failure into a success. Keep routine command chatter
-in logs rather than expanding this manual after every tool call.
+### December 20 · Cosmetic outfits and the 0.2.20 candidate
+
+An earlier experiment skipped a slot that already contained a vanity item.
+That protected the existing selection but made an occupied head slot look
+unchangeable. The [wardrobe](docs/wardrobe.md) now replaces the selected
+reference in a draw-local copy. The real item stays on a mannequin. In CPU
+emulation, 212 vanity IDs each supplied a visible model for Hannah and the
+original render record returned after every unlink. This is evidence for the
+selection path. A later two-resident [dialogue pilot](#check-the-wardrobe-roster-offline)
+showed that the selections persisted across a process restart. Fit, clipping
+and streaming still need individual checks for each resident and outfit.
+
+The [offline swap exercise](#test-a-two-chair-swap-offline) explains a second
+lesson. Seeing a chair owner in the destination does not prove the request
+can move that owner. Verify the other move before giving up the first seat.
+Testing a rejected handoff protects the user who already has a working layout.
+
+When recording a milestone, include what failed, the correction, the scope
+of the checks and any remaining uncertainty.
 
 Use this compact record when a finding needs more explanation:
 
@@ -2804,41 +3176,50 @@ notices and distinguish upstream work, original controller code and proprietary
 game content. An open-source framework does not make game assets freely
 redistributable. Review actual source/dependency provenance before a release.
 
-- [EMF 0.5.0 source](https://github.com/matenm/emf-enshrouded/tree/6eeac4763b5e3c4ab092e589ef500ccfa2afdeef): the checked framework baseline. The optional companion-window work is a private extension, not an upstream capability claim.
+- [EMF 0.6.25](https://github.com/matenm/emf-enshrouded/releases/tag/v0.6.25) supplies the current seating framework. Its API 49 header matches the earlier copy shipped here. See the [vendored API](runtime/native/vendor/emf_api.h) and its [MIT notice](runtime/native/vendor/EMF-LICENSE.txt).
+- [EMF 0.5.0 source](https://github.com/matenm/emf-enshrouded/tree/6eeac4763b5e3c4ab092e589ef500ccfa2afdeef) was the historical framework baseline. The window experiments used a separate extension.
 - [Shroudlink workstation request](https://github.com/bjck/shroudlink/blob/bfeebd07e08f963ef84640c0f96430ebba10c342/mod/mods/assistants/src/base.rs#L540), [home relocation/restoration](https://github.com/bjck/shroudlink/blob/bfeebd07e08f963ef84640c0f96430ebba10c342/mod/mods/assistants/src/walk.rs#L89), and [interaction renewal](https://github.com/bjck/shroudlink/blob/bfeebd07e08f963ef84640c0f96430ebba10c342/mod/mods/assistants/src/lib.rs#L699): independently inspected precedent, not installed code in this mod.
 - [Shroudlink's research and targeting limits](https://github.com/bjck/shroudlink/blob/bfeebd07e08f963ef84640c0f96430ebba10c342/docs/research/assistants.md#L156) and [maintainer's game-test report](https://github.com/bjck/shroudlink/blob/bfeebd07e08f963ef84640c0f96430ebba10c342/mod/docs/assistants.md#L178): reported native Blacksmith interaction and unresolved exact station choice.
 
-The guide accompanies the mod and should accompany its eventual public source.
-Maintain this file as the shared starting point, rather than starting the next
-living-village project from the same unanswered questions.
-
-November 13 provenance follow-up: the vendored EMF API matches the pinned
-`sdk/include/emf/emf_api.h` except one added final newline, and its retained MIT
-notice matches the upstream terms. The kfc-parser workspace metadata explicitly
+The November 13 provenance check compared the then-vendored EMF API with
+the pinned `sdk/include/emf/emf_api.h`. It found one added final newline.
+The retained MIT notice matches the upstream terms. The kfc-parser workspace metadata explicitly
 says [GPL-3.0-or-later](https://github.com/Brabb3l/kfc-parser/blob/v0.2.0/Cargo.toml),
 not MIT. Binary and source staging now retain the exact compiler-package
 [Zig notice](https://github.com/ziglang/zig/blob/0.15.2/LICENSE) and
 [mingw-w64 notice](https://github.com/ziglang/zig/blob/0.15.2/lib/libc/mingw/COPYING)
-under `licenses/`, with pinned-hash checks. Both were compared with upstream
-byte-for-byte. Applicable runtime-file exceptions still need review; source-tool
-authorship alone is not a complete dependency inventory. No blanket licensing
-clearance is claimed, and no public repository has been created.
+under `licenses/`. The historical checks compared both with upstream
+byte-for-byte. File-specific exceptions and upstream terms still apply.
+Review [LICENSING.md](LICENSING.md) before reusing a component.
 
 ### December 5, 2026 — A chair can be reserved before anyone sits
 
-On game-data build 1317040, Kiln hosts the existing EMF resident-controls module. During the previous live session the window logged a player close and a reopen six milliseconds apart. The window accepted F8 as a close shortcut while the controller also toggled on F8. The candidate assigns F8 to the controller alone. Escape and the window close button still use the window callback.
+**Historical Kiln trials.** The next two entries describe earlier builds. Use [Start here](START%20HERE.md) for the current standalone EMF installation.
 
-The Summoning Staff's bed prompt is the model for the chair wording. The EMF HUD interface we use exposes text, color and screen corner. It exposes no bed-prompt binder, font size or crosshair anchor. The chair prompt uses a white heading and reports three separate facts: the native chair owner, the mod's current assignment, and the selected companion. A reservation can precede sitting. “Occupied by” requires matching resident identity, native Sitting, the resident's chair target and the chair's owner. “Assigned now” describes the live assignment rather than a future saved gathering. F6 releases the selected companion.
+On game-data build 1317040, Kiln hosted the existing EMF resident-controls module. During the previous live session the window logged a player close and a reopen six milliseconds apart. The window accepted F8 as a close shortcut while the controller also toggled on F8. The candidate assigns F8 to the controller alone. Escape and the window close button still use the window callback.
+
+The Summoning Staff's bed prompt is the model for the chair wording. The EMF HUD interface we use exposes text, color and screen corner. It exposes no bed-prompt binder, font size or crosshair anchor. The chair prompt uses a white heading and reports three separate facts: the native chair owner, the mod's current assignment, and the selected resident. A reservation can precede sitting. “Occupied by” requires matching resident identity, native Sitting, the resident's chair target and the chair's owner. “Assigned now” describes the live assignment rather than a future saved gathering. F6 releases the selected resident.
 
 An offline reproduction in runtime/tests/test_controller.c (test_same_resident_reseat) caught a dropped request: a second F7 could arrive before F6 finished. The controller now reuses its bounded handoff for the same resident, entity and chair. It rechecks before seating and gives up after three seconds. The offline test expects one new seat request and zero additional departures. The music controller reads Valory's held assignment and stops playback on release. Her earlier refusal has no confirmed music cause. The new Kiln candidate still needs a human check of the actual keys, prompt and repeated seating.
 
 ### December 6, 2026 — Give a gathering a number and a name
 
-The F8 candidate for Kiln's compatibility loader puts **Chair Controls** first. Choose a resident with the Summoning Staff, aim at a chair and press **F7**. The chair prompt names the current occupant, live assignment and selected resident. **F6** cancels a pending seating request or releases the selected resident. A resident seated at bedtime can still be identified when the mod has no permission to move them. Compare the physical observation and action checks in `runtime/native/staff_runtime.c`, exercised by `test_own_reservation_inspection` in `native/test_adapter.c`. Both verify resident identity, native Sitting state, target chair and reservation owner.
+The F8 candidate for Kiln's compatibility loader puts **Chair Controls** first. Choose a resident with the Summoning Staff, aim at a chair and press **F7**. The chair prompt names the current occupant, live assignment and selected resident. **F6** cancels a pending seating request or releases the selected resident. A resident seated at bedtime can still be identified when the mod has no permission to move them. Compare the physical observation and action checks in `runtime/native/staff_runtime.c`, exercised by `test_own_reservation_inspection` in [`runtime/native/test_adapter.c`](runtime/native/test_adapter.c). Both verify resident identity, native Sitting state, target chair and reservation owner.
 
-**Try a preset.** Seat a resident. In F8 choose an empty number, select **Save to Preset**, then **Rename**. For example, slot 3 can be called *Winter feast*. Its stored ID stays `preset-3`. Release the resident and load that preset near the same chair. To change only one resident's saved seat, use **Save selected resident's seat**. **Overwrite** captures the currently held seats and can omit absent residents. Existing arrangements appear under **Older seating**. The new reader accepts the original 24 arrangements plus ten numbered slots. A previous binary may refuse a file with more than 24 total arrangements, so retain the pre-trial seating configuration when testing a downgrade.
+**Historical preset trial.** Slot 3 could be named *Winter feast* while
+retaining the stored ID `preset-3`. The reader accepted 24 original arrangements
+plus ten numbered slots. An older binary may refuse more than 24 arrangements
+in total. Keep the earlier seating file when testing a downgrade. See
+[switching seating layouts](#switching-seating-layouts) for the current labels.
 
-**Gather here** uses two distances. Aim at the floor among the chairs; the preview finds chairs within six metres of that spot, subject to the chosen 10, 25 or experimental 50 metre player-to-chair limit. Review the preview before confirming with **F9**. Only eligible, loaded participants can take a seat. The result under the preset counts confirmed outcomes. Details includes the reason when the mod can identify it.
+That trial included an experimental 50 m player-to-chair limit. The public
+menu offers 10 m and 25 m. The six-metre circle around the targeted floor
+point is a separate measurement.
 
-**How the interface works.** The ordinary staff and bed prompt already supports the game's resident names. The compatible native E offer API provides predefined verbs. It cannot express the chair's named F6 and F7 actions. The chair prompt therefore uses the existing passive HUD. F8 uses the host's selected, disabled and same-line button states. A standard Windows text dialog supplies the one control the compatibility window lacks. The result is tied to the original preset number, open panel and world. Closing the panel or changing worlds discards a late result. The in-world appearance and actual focus handoff require a human playtest on build 1317040.
+The native interaction prompt offered predefined verbs. Named F6 and F7
+actions used the passive HUD instead. F8 used the host’s selected, disabled
+and same-line button states. A Windows text dialog handled naming. The result
+was tied to the preset number, open panel and world. Closing the panel or
+changing worlds discarded a late result. Physical focus handoff still needed
+a human test at that milestone.
 

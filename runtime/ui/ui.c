@@ -43,6 +43,11 @@ typedef struct UiState {
     size_t song_count;
     SceneCopy presets[SOF_UI_PRESET_COUNT];
     size_t preset_count;
+    SceneCopy replacing;
+    char confirm_key[49];
+    uint32_t wardrobe_npc;
+    bool wardrobe_linked, wardrobe_locked;
+    char wardrobe_status[UI_TEXT], wardrobe_key[49];
     char notice[160];
     char hud[5][161];
     uint32_t hud_color[5];
@@ -57,6 +62,7 @@ typedef struct UiState {
 
 static UiState ui;
 static uintptr_t next_generation;
+static unsigned next_confirmation, next_wardrobe;
 uintptr_t sof_ui_open_generation(void){return ui.open ? ui.generation : 0;}
 
 #define INK 0xE9DFC9FFu
@@ -203,44 +209,66 @@ static unsigned preset_number(void) {
     return 0;
 }
 
+static bool can_edit_seats(void) {
+    return ui.enabled && has(SOF_UI_CAP_SCENES);
+}
+
+/* Confirm only the displayed layout. A second capture click, an old
+ * confirmation event or a late window callback must never replace it. */
+static bool replacing_scene(const SceneCopy *scene) {
+    return *ui.confirm_key && can_edit_seats() && scene &&
+        !strcmp(scene->id, ui.replacing.id) && !strcmp(scene->name, ui.replacing.name) &&
+        scene->assignments == ui.replacing.assignments;
+}
+
 static void build_presets(void) {
-    char text[UI_TEXT], key[49];
+    char text[UI_TEXT], key[49], title[128], seats[40];
     const SceneCopy *scene = selected_scene();
     unsigned number = preset_number();
-    uint32_t disabled = needs_enabled();
+    uint32_t disabled = can_edit_seats() ? 0 : EMF_UI_DISABLED;
 
-    add(EMF_UI_HEADING, NULL, "Seating presets", 0, NULL);
+    add(EMF_UI_HEADING, NULL, "Saved seating", 0, NULL);
     for (size_t i = 0; i < ui.preset_count; ++i) {
         const SceneCopy *preset = &ui.presets[i];
         snprintf(key, sizeof key, "@%s", preset->id);
-        snprintf(text, sizeof text, "Preset %zu", i + 1);
-        add(EMF_UI_BUTTON, key, text,
-            (i % 5 ? EMF_UI_SAME_LINE : 0) | (preset == scene ? EMF_UI_SELECTED : 0), preset->name);
+        snprintf(title, sizeof title, "Preset %zu", i + 1);
+        if (preset->assignments)
+            snprintf(seats, sizeof seats, "%zu seat%s", preset->assignments, preset->assignments == 1 ? "" : "s");
+        else copy(seats, sizeof seats, "Empty");
+        if (*preset->name && strcmp(title, preset->name))
+            snprintf(text, sizeof text, "%s - %s (%s)", title, preset->name, seats);
+        else snprintf(text, sizeof text, "%s (%s)", title, seats);
+        add(EMF_UI_ROW, key, text, preset == scene ? EMF_UI_SELECTED : 0, preset->name);
     }
-    if (number) {
-        snprintf(text, sizeof text, "%s  /  %s", scene->name, scene->assignments ? "Saved" : "Empty");
-        add(EMF_UI_TEXT, NULL, text, disabled ? EMF_UI_DIM : 0, NULL);
-        snprintf(text, sizeof text, "Load Preset %u", number);
+    if (scene) {
+        snprintf(text, sizeof text, "Selected seating  /  %s", scene->name);
+        add(EMF_UI_TEXT, NULL, text, 0, NULL);
+    }
+    if (*ui.confirm_key) {
+        snprintf(text, sizeof text, "Replace %s with the seats held now? Absent residents will lose their saved seats.", scene->name);
+        add(EMF_UI_TEXT, NULL, text, 0, NULL);
+        add(EMF_UI_BUTTON, "scene.cancel", "Cancel", 0, "Keep the saved layout.");
+        add(EMF_UI_BUTTON, ui.confirm_key, "Replace saved seating", EMF_UI_SAME_LINE, NULL);
     } else {
-        if (scene) add(EMF_UI_TEXT, NULL, scene->name, disabled ? EMF_UI_DIM : 0, NULL);
-        copy(text, sizeof text, "Load saved seating");
+        if (number) snprintf(text, sizeof text, "Load preset %u", number);
+        else copy(text, sizeof text, "Load saved seating");
+        add(EMF_UI_BUTTON, "scene.recall", text,
+            disabled | (scene && scene->assignments ? 0 : EMF_UI_DISABLED),
+            "Switch available residents to their saved chairs within range. Blocked seats are skipped.");
+        if (number) snprintf(text, sizeof text, "%s preset %u",
+            scene->assignments ? "Replace" : "Save to", number);
+        else copy(text, sizeof text, scene && scene->assignments ? "Replace seating" : "Save current seating");
+        add(EMF_UI_BUTTON, "scene.capture", text, disabled | EMF_UI_SAME_LINE,
+            "Save the seats that residents hold now in this world.");
+        if (number && ui.host.rename_prompt)
+            add(EMF_UI_BUTTON, "preset.rename", "Rename",
+                (ui.arm_available || ui.enabled ? 0 : EMF_UI_DISABLED) | EMF_UI_SAME_LINE, NULL);
+        if (scene && scene->assignments)
+            add(EMF_UI_BUTTON, "scene.save_seat", "Update selected resident's seat", disabled | needs_selection(),
+                "Change just this seat. Keep the other residents' saved seats.");
     }
-    add(EMF_UI_BUTTON, "scene.recall", text,
-        disabled | (scene && scene->assignments ? 0 : EMF_UI_DISABLED),
-        "Seats available residents in their saved chairs within the selected distance.");
-    if (number) snprintf(text, sizeof text, "%s Preset %u",
-        scene->assignments ? "Overwrite" : "Save to", number);
-    else copy(text, sizeof text, "Save current seating");
-    add(EMF_UI_BUTTON, "scene.capture", text, disabled | EMF_UI_SAME_LINE,
-        "Saves the current chair assignments. Overwriting removes saved seats for residents who are away.");
-    if (number && ui.host.rename_prompt)
-        add(EMF_UI_BUTTON, "preset.rename", "Rename",
-            (ui.arm_available || ui.enabled ? 0 : EMF_UI_DISABLED) | EMF_UI_SAME_LINE, NULL);
     if (*ui.recall_short && !strcmp(ui.recall_key, ui.scene))
         add(EMF_UI_TEXT, NULL, ui.recall_short, disabled ? EMF_UI_DIM : 0, NULL);
-    if (scene && scene->assignments)
-        add(EMF_UI_BUTTON, "scene.save_seat", "Save selected resident's seat", needs_selection(),
-            "Updates this resident's saved chair. All other saved seats stay in place.");
     if (ui.scene_count && ui.preset_count)
         add(EMF_UI_BUTTON, "view.legacy", ui.show_legacy ? "Hide older seating" : "Older seating",
             ui.show_legacy ? EMF_UI_SELECTED : 0, NULL);
@@ -258,7 +286,8 @@ static void build_gathering(void) {
     char text[UI_TEXT], key[49];
     uint32_t disabled = needs_enabled();
     add(EMF_UI_HEADING, NULL, "Gathering", 0, NULL);
-    add(EMF_UI_TEXT, NULL, "Chair distance from you", disabled ? EMF_UI_DIM : 0, NULL);
+    snprintf(text, sizeof text, "Chair search range  /  %u m from you", ui.recall_metres);
+    add(EMF_UI_TEXT, NULL, text, disabled ? EMF_UI_DIM : 0, NULL);
     for (size_t i = 0; i < sizeof ranges / sizeof ranges[0]; ++i) {
         unsigned range = ranges[i];
         snprintf(key, sizeof key, "recall.range.%u", range);
@@ -268,30 +297,34 @@ static void build_gathering(void) {
     }
     if (has(SOF_UI_CAP_AUTO_SEAT)) {
         const SceneCopy *scene = selected_scene();
-        uint32_t gather_flags = disabled | (ui.guest_list_valid && ui.guests_selected ? 0 : EMF_UI_DISABLED);
+        uint32_t gather_flags = can_edit_seats() && ui.guest_list_valid && ui.guests_selected ? 0 : EMF_UI_DISABLED;
         unsigned number = preset_number();
-        if (number) snprintf(text, sizeof text, "Gather and save to Preset %u", number);
-        else copy(text, sizeof text, "Gather at nearby chairs");
+        if (number) snprintf(text, sizeof text, "Preview seating for preset %u", number);
+        else copy(text, sizeof text, "Preview new seating");
         add(EMF_UI_BUTTON, number ? "scene.auto_update" : "scene.auto_seat", text,
             gather_flags | (!number && ui.scene_count >= SOF_CONTENT_LEGACY_SCENES ? EMF_UI_DISABLED : 0),
-            "Aim near the chairs, then press F9 to seat available participants and save confirmed seats.");
+            "Aim near chairs and press F9 to seat the guests and save confirmed seats. F8 cancels.");
         if (!number && scene && sof_auto_venue_key(scene->id))
-            add(EMF_UI_BUTTON, "scene.auto_update", "Add seats to saved gathering", gather_flags | EMF_UI_SAME_LINE,
-                "Aim near the chairs and press F9. Existing saved seats are kept where possible.");
-        add(EMF_UI_BUTTON, "view.guests", ui.show_guests ? "Hide participants" : "Choose participants",
+            add(EMF_UI_BUTTON, "scene.auto_update", "Add to saved seating", gather_flags | EMF_UI_SAME_LINE,
+                "Aim near chairs and press F9. Existing seats stay where possible.");
+        snprintf(text, sizeof text, "%s guests (%zu)", ui.show_guests ? "Hide" : "Choose", ui.guests_selected);
+        add(EMF_UI_BUTTON, "view.guests", text,
             disabled | EMF_UI_SAME_LINE | (ui.show_guests ? EMF_UI_SELECTED : 0), NULL);
         if (!ui.guest_list_valid)
-            add(EMF_UI_TEXT, NULL, "Choose participants to rebuild the gathering list.", disabled ? EMF_UI_DIM : 0, NULL);
+            add(EMF_UI_TEXT, NULL, "Choose guests and select all or clear the list to reset it.", disabled ? EMF_UI_DIM : 0, NULL);
         else if (!ui.guests_selected)
-            add(EMF_UI_TEXT, NULL, "Choose who should join the gathering.", disabled ? EMF_UI_DIM : 0, NULL);
+            add(EMF_UI_TEXT, NULL, "Choose at least one guest to preview seating.", disabled ? EMF_UI_DIM : 0, NULL);
         else
-            add(EMF_UI_TEXT, NULL, "Aim near the chairs, then press F9 to confirm.", disabled ? EMF_UI_DIM : 0, NULL);
+            add(EMF_UI_TEXT, NULL, "In preview, aim near chairs. F9 seats and saves. F8 cancels.", EMF_UI_DIM, NULL);
     }
     if (has(SOF_UI_CAP_RELEASE))
         add(EMF_UI_BUTTON, "release.all", "Release everyone", disabled, "Allows seated residents to return to their routines.");
-    add(EMF_UI_BUTTON, "scene.bedtimes", ui.ignore_bedtimes ? "Bedtime: Keep seats" : "Bedtime: Let residents leave",
-        disabled | (has(SOF_UI_CAP_RELEASE) ? EMF_UI_SAME_LINE : 0) | (ui.ignore_bedtimes ? EMF_UI_SELECTED : 0),
-        "Toggle whether gathering participants leave at bedtime. Residents already asleep are skipped.");
+    add(EMF_UI_TEXT, NULL, ui.ignore_bedtimes ?
+        "Invited guests can stay up." : "Guests follow normal bedtimes.", 0,
+        "Applies to gathering seats in this world. Residents already asleep are skipped.");
+    add(EMF_UI_BUTTON, "scene.bedtimes", ui.ignore_bedtimes ?
+        "Use normal bedtimes" : "Let invited guests stay up", disabled,
+        ui.enabled ? "Change the rule for this world." : "Turn on chair controls to change this rule.");
     if (ui.show_guests && has(SOF_UI_CAP_AUTO_SEAT)) {
         add(EMF_UI_BUTTON, "guests.all", "Select all", disabled, NULL);
         add(EMF_UI_BUTTON, "guests.clear", "Clear all", disabled | EMF_UI_SAME_LINE, NULL);
@@ -305,17 +338,52 @@ static void build_gathering(void) {
     }
 }
 
+/* A wardrobe button belongs to one authoritative selection and operation.
+ * Retire it on a control or selection change so a queued click cannot act
+ * on a later selection, even if the player selects the same resident again. */
+static void renew_wardrobe_key(void) {
+    if (!ui.wardrobe_npc) ui.wardrobe_key[0] = 0;
+    else snprintf(ui.wardrobe_key, sizeof ui.wardrobe_key, "wardrobe.%s.%u.%u",
+                  ui.wardrobe_linked ? "clear" : "link", (unsigned)ui.wardrobe_npc, ++next_wardrobe);
+}
+
+static void update_wardrobe(const SofUiSummary *summary) {
+    uint32_t npc = summary->wardrobe_supported && selected_resident() ? ui.selected : 0;
+    bool locked = !ui.enabled || summary->wardrobe_busy;
+    bool changed = ui.wardrobe_npc != npc || ui.wardrobe_linked != summary->wardrobe_linked ||
+                   ui.wardrobe_locked != locked;
+    ui.wardrobe_npc = npc;
+    ui.wardrobe_linked = summary->wardrobe_linked;
+    ui.wardrobe_locked = locked;
+    if (changed) renew_wardrobe_key();
+    copy(ui.wardrobe_status, sizeof ui.wardrobe_status, npc ? summary->wardrobe_status : NULL);
+}
+
+static void build_wardrobe(void) {
+    if (!ui.wardrobe_npc || ui.wardrobe_npc != ui.selected || !*ui.wardrobe_key) return;
+    if (*ui.wardrobe_status) add(EMF_UI_TEXT, NULL, ui.wardrobe_status, 0, NULL);
+    add(EMF_UI_TEXT, NULL, "Appearance only. Items stay on the armour mannequin.", EMF_UI_DIM, NULL);
+    if (ui.wardrobe_locked)
+        add(EMF_UI_TEXT, NULL, "Finish the seating change before changing outfits.", EMF_UI_DIM, NULL);
+    else if (!ui.wardrobe_linked)
+        add(EMF_UI_TEXT, NULL, "Stand within 3 m of a single dressed mannequin.", EMF_UI_DIM, NULL);
+    add(EMF_UI_BUTTON, ui.wardrobe_key, ui.wardrobe_linked ?
+        "Restore normal outfit" : "Wear nearby mannequin's outfit",
+        ui.wardrobe_locked ? EMF_UI_DISABLED : 0, NULL);
+}
+
 static void build(void) {
     char text[UI_TEXT], key[49];
     const ResidentCopy *selected = selected_resident();
     uint32_t disabled = needs_enabled();
     ui.count = 0;
-    add(EMF_UI_HEADING, NULL, ui.enabled ? "Chair Controls  /  On" : "Chair Controls  /  Off",
-        ui.enabled ? 0 : EMF_UI_DIM, NULL);
+    if (*ui.confirm_key && !replacing_scene(selected_scene())) ui.confirm_key[0] = 0;
+    add(EMF_UI_HEADING, NULL, ui.enabled ? "Chair controls are active" :
+        ui.armed ? "Chair controls are paused" : "Chair controls are off", ui.enabled ? 0 : EMF_UI_DIM, NULL);
     if (has(SOF_UI_CAP_ARM))
-        add(EMF_UI_BUTTON, "arm.toggle", ui.armed ? "Turn off" : "Turn on",
-            (ui.arm_available || ui.armed ? 0 : EMF_UI_DISABLED) | (!ui.armed && ui.arm_available ? EMF_UI_SELECTED : 0),
-            ui.armed ? "Release residents and turn off chair controls." : NULL);
+        add(EMF_UI_BUTTON, "arm.toggle", ui.armed ? "Release seats and turn off" : "Turn on chair controls",
+            ui.arm_available || ui.armed ? 0 : EMF_UI_DISABLED,
+            ui.armed ? "Release seated residents. Keep your saved layouts." : "Enable seating in this world.");
     if (!ui.arm_available && !ui.armed && !ui.enabled)
         add(EMF_UI_TEXT, NULL, "Unavailable in this world.", EMF_UI_DIM, NULL);
     if (*ui.notice) add(EMF_UI_TEXT, NULL, ui.notice, 0, NULL);
@@ -345,6 +413,7 @@ static void build(void) {
         add(EMF_UI_BUTTON, "visit.here", "Invite here", needs_selection(), "Stand on clear, level ground.");
         add(EMF_UI_BUTTON, "visit.return", "Return home", needs_selection() | EMF_UI_SAME_LINE, "Ends the selected resident's visit.");
     }
+    build_wardrobe();
     if (ui.show_residents) for (size_t i = 0; i < ui.resident_count; ++i) {
         const ResidentCopy *resident = &ui.residents[i];
         snprintf(text, sizeof text, "%s%s", resident->name, resident->assigned ? " (Has a chair)" : "");
@@ -374,8 +443,8 @@ static void build(void) {
         } else add(EMF_UI_TEXT,NULL,"No lute songs are installed.",EMF_UI_DIM,NULL);
         add(EMF_UI_BUTTON, "music.play", "Play", ui.enabled && ui.music_ready && song ? 0 : EMF_UI_DISABLED, "Quieter at a distance.");
         add(EMF_UI_BUTTON, "music.stop", "Stop", (ui.music_playing ? 0 : EMF_UI_DISABLED) | EMF_UI_SAME_LINE, NULL);
-        add(EMF_UI_BUTTON, "music.repeat", ui.repeat_song ? "Repeat: On" : "Repeat: Off",
-            needs_enabled() | EMF_UI_SAME_LINE | (ui.repeat_song ? EMF_UI_SELECTED : 0), NULL);
+        add(EMF_UI_TEXT, NULL, ui.repeat_song ? "Song repeats." : "Song plays once.", EMF_UI_DIM, NULL);
+        add(EMF_UI_BUTTON, "music.repeat", ui.repeat_song ? "Play once" : "Repeat song", needs_enabled(), NULL);
         if (song) {
             add(EMF_UI_BUTTON,"music.choose",ui.show_songs ? "Hide songs" : "Choose song",
                 disabled | EMF_UI_SAME_LINE | (ui.show_songs ? EMF_UI_SELECTED : 0), NULL);
@@ -409,10 +478,9 @@ static void build(void) {
     }
     if (has(SOF_UI_CAP_SCHEDULES)) {
         add(EMF_UI_SEPARATOR, NULL, NULL, 0, NULL);
-        snprintf(text, sizeof(text), "Schedules: %s", ui.schedules ? "enabled" : "disabled");
-        add(EMF_UI_HEADING, NULL, text, 0, NULL);
-        add(EMF_UI_BUTTON, "schedule.toggle", ui.schedules ? "Disable schedules" : "Enable schedules",
-            needs_enabled(), "Experimental external schedule requests. Native bedtime takes priority.");
+        add(EMF_UI_HEADING, NULL, ui.schedules ? "Daily seating is active" : "Daily seating is off", 0, NULL);
+        add(EMF_UI_BUTTON, "schedule.toggle", ui.schedules ? "Stop using schedule" : "Use saved schedule",
+            needs_enabled(), "Recall saved seating at scheduled times. Residents still follow their bedtimes.");
     }
     if (has(SOF_UI_CAP_GATHER))
         add(EMF_UI_BUTTON, "gather", "Gather at aimed position (experimental)", needs_selection(),
@@ -459,6 +527,11 @@ static void refresh(void) {
 static bool deliver(EmfWorld *world, const SofUiRequest *request) {
     bool accepted = ui.host.dispatch(world, request, ui.host.user);
     if (accepted && request->action == SOF_UI_SELECT) ui.selected = request->npc_id;
+    if (accepted && (ui.wardrobe_npc != ui.selected || request->action == SOF_UI_WARDROBE_LINK ||
+                     request->action == SOF_UI_WARDROBE_CLEAR)) {
+        ui.wardrobe_npc = 0;
+        ui.wardrobe_key[0] = ui.wardrobe_status[0] = 0;
+    }
     copy(ui.notice, sizeof(ui.notice), accepted ? "" : "Action unavailable. See Details & settings.");
     /* The host's applied state is authoritative: accepting a queued command is
      * not proof that the engine applied it. No optimistic arm/schedule changes. */
@@ -496,6 +569,7 @@ static void on_event(EmfWorld *world, const EmfUiEvent *event, void *user) {
     size_t i;
     if (!event || (uintptr_t)user != ui.generation) return;
     if (event->kind == EMF_UI_CLOSED) {
+        ui.confirm_key[0] = 0;
         ui.open = false;
         if (event->reason == EMF_UI_BY_PLAYER && ui.host.player_closed) ui.host.player_closed();
         return;
@@ -503,6 +577,9 @@ static void on_event(EmfWorld *world, const EmfUiEvent *event, void *user) {
     if (!ui.open || event->kind != EMF_UI_CLICK || !world || world != ui.world) return;
     key = event->key;
     if (!key || !*key || !button_available(key)) return;
+    bool replace = replacing_scene(selected_scene()) && !strcmp(key, ui.confirm_key);
+    ui.confirm_key[0] = 0; /* any other action dismisses the prompt */
+    if (!strcmp(key, "scene.cancel")) { refresh(); return; }
     if (!strcmp(key, "close")) { sof_ui_close(); return; }
     if (!strcmp(key, "view.residents")) {
         ui.show_residents = !ui.show_residents;
@@ -538,6 +615,9 @@ static void on_event(EmfWorld *world, const EmfUiEvent *event, void *user) {
     if (!strcmp(key, "arm.toggle") && has(SOF_UI_CAP_ARM) && (ui.arm_available || ui.armed)) {
         request.action = SOF_UI_SET_ARMED;
         request.enabled = !ui.armed;
+    } else if (*ui.wardrobe_key && !strcmp(key, ui.wardrobe_key) && !ui.wardrobe_locked &&
+               ui.selected && ui.wardrobe_npc == ui.selected) {
+        request.action = ui.wardrobe_linked ? SOF_UI_WARDROBE_CLEAR : SOF_UI_WARDROBE_LINK;
     } else if (!strncmp(key, "npc.", 4) && parse_uint(key + 4, &index)) {
         for (i = 0; i < ui.resident_count && ui.residents[i].id != index; ++i) {}
         if (i == ui.resident_count) return;
@@ -582,7 +662,14 @@ static void on_event(EmfWorld *world, const EmfUiEvent *event, void *user) {
         if (deliver(world,&request)) sof_ui_close();
         return;
     }
-    else if (!strcmp(key, "scene.capture") && has(SOF_UI_CAP_SCENES)) {
+    else if ((replace || !strcmp(key, "scene.capture")) && can_edit_seats()) {
+        const SceneCopy *scene = selected_scene();
+        if (scene && scene->assignments && !replace) {
+            ui.replacing = *scene;
+            snprintf(ui.confirm_key, sizeof ui.confirm_key, "scene.confirm.%u", ++next_confirmation);
+            refresh();
+            return;
+        }
         request.action = SOF_UI_SCENE_CAPTURE;
         request.key = *ui.scene ? ui.scene : "quick";
     } else if (!strcmp(key, "scene.recall") && has(SOF_UI_CAP_SCENES) && selected_scene()) {
@@ -644,7 +731,9 @@ bool sof_ui_toggle(EmfWorld *world) {
     if (!ui.initialized) return false;
     if (ui.open) { sof_ui_close(); return true; }
     if (!world || world != ui.world || !ui.snapshot) return false;
+    ui.confirm_key[0] = 0;
     ui.generation = ++next_generation;
+    renew_wardrobe_key();
     build();
     def = definition();
     ui.open = true;
@@ -738,6 +827,7 @@ void sof_ui_update(EmfWorld *world, uint32_t selected_npc, const SofUiSummary *s
         copy(ui.residents[i].name, sizeof(ui.residents[i].name), summary->residents[i].name);
         copy(ui.residents[i].status, sizeof(ui.residents[i].status), summary->residents[i].status);
     }
+    update_wardrobe(summary);
     ui.scene_count = summary->scenes ? summary->scene_count : 0;
     if (ui.scene_count > SOF_UI_MAX_SCENES) ui.scene_count = SOF_UI_MAX_SCENES;
     for (i = 0; i < ui.scene_count; ++i) {
@@ -760,6 +850,7 @@ void sof_ui_update(EmfWorld *world, uint32_t selected_npc, const SofUiSummary *s
 
 void sof_ui_close(void) {
     bool was_open = ui.open;
+    ui.confirm_key[0] = 0;
     ui.open = false;
     sof_ui_hint(NULL);
     ui.generation = ++next_generation; /* queued events from the old window are stale */

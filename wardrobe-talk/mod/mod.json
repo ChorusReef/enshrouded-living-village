@@ -1,0 +1,7 @@
+{
+  "id": "lv-wardrobe-talk",
+  "name": "Living Village - Change Outfit",
+  "version": "0.2.20",
+  "capabilities": ["patch"],
+  "description": "Adds Change Outfit to the native conversations of 13 rescued residents on game data 1317040 and 1326332. Requires the matching Only Staff Fans runtime for the outfit controls."
+}

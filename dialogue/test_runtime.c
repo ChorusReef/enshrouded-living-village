@@ -7,6 +7,14 @@ static uint8_t identity[AMBIENT_NPC_SIZE];
 static uint16_t counter;
 static unsigned written;
 static unsigned reject_size;
+static uint32_t fixture_session = 1;
+static uint8_t client_kind(EmfWorld *world) { (void)world; return EMF_WORLD_CLIENT; }
+static uint32_t local_player(void) { return 1; }
+static uint32_t session_id(void) { return fixture_session; }
+static void discover(EmfWorld *world, EmfEntityCallback callback, void *user) {
+    (void)world;
+    for (uint32_t i = 1; i <= 40; ++i) callback(fixture_session * 100 + i, user);
+}
 static void *mock_template(EmfWorld *world, uint32_t hash, uint32_t entity, uint64_t *size) {
     (void)world; (void)entity;
     if (hash == AMBIENT_NPC_HASH) { *size = sizeof identity; return identity; }
@@ -45,6 +53,10 @@ static void setup(bool random, size_t count) {
     fixture[128 + 64] = 1; put(224, pool->ids[0]);
     counter = 18; now_ms = 1000; written = 0; reject_size = 0;
     static EmfApi mock;
+    mock.world_kind = client_kind;
+    mock.local_player = local_player;
+    mock.server_session = session_id;
+    mock.for_each_entity = discover;
     mock.get_template_component = mock_template;
     mock.get_component = mock_component;
     mock.write_memory = mock_write; mock.log = mock_log;
@@ -102,6 +114,17 @@ int main(void) {
     setup(false, 1);
     for (unsigned i = 0; i < 140; i++) visit(i + 1, NULL);
     assert(entity_count == 140 && states->changes == 1);
+    setup(false, 3);
+    tick(NULL, NULL);
+    assert(entity_count == 1 && entities[0].entity == 101);
+    tick(NULL, NULL);
+    assert(entity_count == 2 && entities[1].entity == 102);
+    fixture_session++;
+    tick(NULL, NULL);
+    assert(entity_count == 1 && entities[0].entity == 201);
+    for (size_t i = 1; i < 40; ++i) tick(NULL, NULL);
+    assert(entity_count == 40 && entities[39].entity == 240);
+    free(pending);
     dnd_playback_free(states); free(states); free(entities); dnd_free(&library);
     puts("PASS runtime adapter: 45-second timing, 1001 lines, refused writes and shuffle refills, cache retry, text-only changes, foreign IDs, blob guards and 140 entities");
     return 0;

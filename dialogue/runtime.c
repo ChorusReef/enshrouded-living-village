@@ -22,6 +22,8 @@ static DndLibrary library;
 static DndPlayback *states;
 static EntityCache *entities;
 static size_t entity_count;
+static uint32_t *pending;
+static size_t pending_count, pending_capacity, pending_index;
 static EmfWorld *last_world;
 static uint32_t last_session;
 static uint64_t next_scan;
@@ -131,8 +133,6 @@ static void visit(uint32_t entity, void *user) {
         state->due = now_ms + 45000;
         current = selected;
         state->changes++;
-        api->log("dynamic_npc_dialogue", "%s line %zu/%zu, %s", pool->name, next.index + 1, pool->count,
-            pool->random ? "random" : "sequential");
     } else if (current != pool->ids[state->index]) {
         current = pool->ids[state->index];
         if (!api->write_memory(target, &current, sizeof current)) return;
@@ -146,6 +146,20 @@ static void visit(uint32_t entity, void *user) {
      * A mismatch rebuilds its UI text list on the next frame. */
     if (api->write_memory(cache, &counter, sizeof counter)) seen->text = current;
 }
+static void collect_resident(uint32_t entity, void *user) {
+    uint64_t size = 0;
+    if (!api->get_template_component(user, AMBIENT_NPC_HASH, entity, &size) || size != AMBIENT_NPC_SIZE) return;
+    if (pending_count == pending_capacity) {
+        size_t capacity = pending_capacity ? pending_capacity * 2 : 64;
+        if (capacity < pending_capacity || capacity > SIZE_MAX / sizeof *pending) return;
+        uint32_t *grown = realloc(pending, capacity * sizeof *pending);
+        if (!grown) return;
+        pending = grown;
+        pending_capacity = capacity;
+    }
+    pending[pending_count++] = entity;
+}
+
 static void tick(EmfWorld *world, void *user) {
     (void)user;
     if (api->world_kind(world) != EMF_WORLD_CLIENT || !api->local_player()) return;
@@ -157,18 +171,24 @@ static void tick(EmfWorld *world, void *user) {
         for (size_t i = 0; i < library.count; i++) states[i].due = now_ms + 45000;
         last_world = world;
         last_session = session;
+        pending_count = pending_index = 0;
         next_scan = 0;
     }
-    if (now_ms >= next_scan) {
-        api->for_each_entity(world, visit, world);
+    if (pending_index == pending_count && now_ms >= next_scan) {
+        pending_index = pending_count = 0;
+        api->for_each_entity(world, collect_resident, world);
         next_scan = now_ms + 500;
     }
+    /* A warp can bring the whole village into view in one step. Spread the
+     * dialogue writes out, resolving every component again on the current frame. */
+    if (pending_index < pending_count) visit(pending[pending_index++], world);
     ReleaseSRWLockExclusive(&state_lock);
 }
 static void next_command(EmfWorld *world, int argc, const char *const *argv, void *user) {
     (void)world; (void)argc; (void)argv; (void)user;
     AcquireSRWLockExclusive(&state_lock);
     for (size_t i = 0; i < library.count; i++) states[i].due = 0;
+    pending_index = pending_count = 0;
     next_scan = 0;
     ReleaseSRWLockExclusive(&state_lock);
     api->command_reply("Next ambient line queued for the loaded residents.");
@@ -386,7 +406,8 @@ __declspec(dllexport) bool emf_mod_load(const EmfApi *candidate) {
     if (!candidate->game_build(&build) || build.server) return false;
     if (strcmp(build.sha256, "5d9ef2f140b8ed49e30dbee655841b89d08baec20f799a1817e171a18a850c77") &&
          strcmp(build.sha256, "20f1d447dffba3f027295ce8923296305b3ca7cd3db7e582c6030b958c306e9d") &&
-         strcmp(build.sha256, "12360f808cd3116e4169269e7f8ffd012cdb37ed38956c8dbfebf3bc0bb4bc33")) {
+         strcmp(build.sha256, "12360f808cd3116e4169269e7f8ffd012cdb37ed38956c8dbfebf3bc0bb4bc33") &&
+         strcmp(build.sha256, "189a2b130a91ebcd87a5735c48e54ec6f6e29f8c91db6d49c3fece672add8478")) {
         candidate->log("dynamic_npc_dialogue", "Unsupported game executable %s; dialogue playback is inactive.", build.sha256);
         return false;
     }

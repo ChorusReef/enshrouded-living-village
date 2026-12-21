@@ -1,17 +1,16 @@
-// Stage only the original preparation sources and canonical guide. No game assets.
+// Stage only the preparation sources and their notices. No game assets.
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
-const { packageGuide } = require('../../package-guide.cjs');
-const {PROJECT_LICENSE_NAMES,projectLicenseBytes,licenseMap,coveredFile}=require('../../release/license-coverage.cjs');
+const root = path.resolve(__dirname, '../../..');
 
 function stageSetup(destination) {
   assert(destination && path.isAbsolute(destination), 'Pass an absolute new staging folder');
   assert(!fs.existsSync(destination), 'Refusing to overwrite an existing setup bundle');
   fs.mkdirSync(destination);
   const tools = path.join(destination, 'music-setup');fs.mkdirSync(tools);
-  const files = [packageGuide(destination)];
+  const files = [];
   function record(file) {
     const bytes = fs.readFileSync(file);
     files.push({ path: path.relative(destination, file).replaceAll('\\', '/'), bytes: bytes.length,
@@ -24,9 +23,9 @@ function stageSetup(destination) {
   const readme = path.join(destination, 'README.txt');
   fs.writeFileSync(readme,
     'Only Staff Fans - local music preparation\n\n' +
-    'Private checked candidate, not the full public mod release.\n' +
-    'Requires Node.js with Zstandard support; tested with Node 24.22.1.\n\n' +
-    'From this folder, run:\n' +
+    'This folder only prepares music for an existing installation.\n' +
+    'Use Node.js 24 with Zstandard support.\n\n' +
+    'Run these commands from this folder.\n' +
     'node music-setup/prepare-music.cjs --game "<your Enshrouded folder>" --output "<new private music folder>"\n\n' +
     'Use absolute paths. The output folder must be new and outside the game and saves.\n' +
     'Preparation validates fifteen lute tunes without playback or installation.\n' +
@@ -42,13 +41,15 @@ function stageSetup(destination) {
     'Matching legacy arrangements are copied, and every world has a separate profile.\n' +
     'Load that world and enable controls in F8. No gathering starts automatically.\n\n' +
     'Keep generated audio and backups private.\n' +
-    'Read Living Village Guide.md for the project, evidence and remaining release work.\n' +
     'See music-setup/PROVENANCE.md before redistributing this candidate.\n', { flag: 'wx' });
   record(readme);
-  const scope=path.join(destination,'LICENSING.md');fs.copyFileSync(path.resolve(__dirname,'../../release/LICENSING.md'),scope,fs.constants.COPYFILE_EXCL);record(scope);
-  const licenses=path.join(destination,'licenses');fs.mkdirSync(licenses);
-  for(const name of PROJECT_LICENSE_NAMES){const file=path.join(licenses,name);fs.writeFileSync(file,projectLicenseBytes(name),{flag:'wx'});record(file);}
-  const coverage=path.join(destination,'LICENSE-MAP.json');fs.writeFileSync(coverage,JSON.stringify(licenseMap(files.filter(row=>coveredFile(row.path))),null,2),{flag:'wx'});record(coverage);
+  fs.mkdirSync(path.join(destination, 'licenses'));
+  for (const name of ['LICENSING.md','NOTICES.md','licenses/0BSD.txt','licenses/CC0-1.0.txt',
+                      'licenses/GPL-3.0-or-later.txt','licenses/Zig-LICENSE.txt','licenses/Mingw-w64-COPYING.txt']) {
+    const file = path.join(destination, name);
+    fs.copyFileSync(path.join(root, name), file, fs.constants.COPYFILE_EXCL);
+    record(file);
+  }
   const manifest = { kind: 'music-preparation-source-candidate', createdUtc: new Date().toISOString(),
     containsGameAudio: false, containsReflectionCache: false, compilerRequired: false,
     runtimeRequired: 'Node.js with Zstandard support', noticeRevision:2,musicReaderLicense:'GPL-3.0-or-later',published: false, files };

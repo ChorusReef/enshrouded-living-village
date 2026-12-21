@@ -1,6 +1,6 @@
 # Local music preparation: source and distribution record
 
-Updated November 16, 2026. This is a private release-preparation candidate.
+Music reader adaptation dated November 16, 2026. Distributed with Living Village 1.0.
 
 ## Current distribution decision
 
@@ -23,7 +23,7 @@ The full GPL text and the complete preferred reader/setup source are included.
 The combined setup program retains GPL-covered source/notices; separately
 original source files retain their 0BSD grant. Original documentation is CC0.
 The native playback DLL does not load or link this JavaScript setup reader.
-`LICENSING.md` and `LICENSE-MAP.json` in the package give the precise coverage.
+`LICENSING.md` and `NOTICES.md` in the package give the precise coverage.
 
 This resolves the older pending reader-distribution decision recorded below
 without changing the decoder or claiming a blanket permissive licence.

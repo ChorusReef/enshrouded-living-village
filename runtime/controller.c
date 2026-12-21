@@ -34,7 +34,7 @@ typedef struct {uint32_t npc_id;uint64_t origin;char desired[48];bool attempted;
 typedef enum {RECALL_CHECKING,RECALL_WAITING,RECALL_SEATED,RECALL_BEDTIME,RECALL_FAILED} RecallOutcome;
 typedef struct {uint32_t npc,chair;uint64_t origin;RecallOutcome outcome;const char *reason;} RecallResult;
 typedef struct {char key[48],text[257],brief[128];RecallResult rows[SOF_SCENE_ASSIGNMENTS];size_t count;const char *group_error;} RecallReport;
-typedef struct {uint32_t npc,entity,chair,owner,blocker;uint64_t origin;bool existing,waiting,stale;} RecallRow;
+typedef struct {uint32_t npc,entity,chair,owner,blocker,prior_chair;uint64_t origin;bool existing,waiting,stale;} RecallRow;
 typedef struct {RecallRow rows[SOF_SCENE_ASSIGNMENTS];size_t count,asleep,new_count;uint32_t blockers[SOF_SCENE_ASSIGNMENTS],stale_chairs[SOF_SCENE_ASSIGNMENTS];size_t blocker_count,stale_count;uint32_t replacement_npc,release_assignment;bool waiting;} RecallPlan;
 typedef struct {
  bool active,replace_seat,partial;SofScene scene;uint32_t session,only_npc,replacement_npc;uint16_t slot;unsigned recall_metres;
@@ -121,7 +121,10 @@ static void music_user_stop(void){
  for(size_t i=0;i<ctl.pending;i++)if(ctl.intents[i].action!=SOF_ACTION_MUSIC_START&&ctl.intents[i].action!=SOF_ACTION_MUSIC_STOP)ctl.intents[keep++]=ctl.intents[i];
  ctl.pending=keep;feedback("Music stopped.");
 }
-void sof_native_external_load(void){sof_preset_dialog_cancel();music_stop();}
+static DWORD write_profile_bytes(const wchar_t*,const char*,size_t,bool);
+#include "wardrobe/wardrobe_links.h"
+#include "wardrobe/wardrobe_talk.h"
+void sof_native_external_load(void){talk_reset();lv_reset();sof_preset_dialog_cancel();music_stop();}
 static bool music_performer(SofNativeStatus s,SofAssignmentView*out){
  if(!controls(s)||!isfinite(s.day_hour)||s.day_hour<0||s.day_hour>=24)return false;
  SofResidentView r[SOF_UI_MAX_RESIDENTS];size_t nr=sof_native_residents(r,SOF_UI_MAX_RESIDENTS);
@@ -273,6 +276,9 @@ static bool plan_recall(EmfWorld*w,const SofScene*scene,uint32_t only_npc,bool r
                         unsigned recall_metres,RecallReport*report,bool allow_handoffs,RecallPlan*plan){
  memset(plan,0,sizeof *plan);
  if(!scene||!scene->assignment_count){feedback("No saved seating in this arrangement.");return false;}
+ /* Only an explicit, numbered layout can change an existing staff seat.
+  * Never extend a release to a newly acquired seat during a later poll. */
+ bool switching=report&&sof_preset_number(scene->id)&&!ctl.recall.active&&allow_handoffs&&!only_npc&&!replace_seat;
  SofResidentView r[SOF_UI_MAX_RESIDENTS];size_t nr=sof_native_residents(r,SOF_UI_MAX_RESIDENTS);if(nr>SOF_UI_MAX_RESIDENTS)nr=SOF_UI_MAX_RESIDENTS;
  SofAssignmentView a[SOF_MAX_ASSIGNMENTS];size_t na=sof_native_assignments(a,SOF_MAX_ASSIGNMENTS);if(na>SOF_MAX_ASSIGNMENTS)na=SOF_MAX_ASSIGNMENTS;
  unsigned range=recall_metres?recall_metres:SOF_F7_RANGE_METRES;
@@ -334,12 +340,18 @@ static bool plan_recall(EmfWorld*w,const SofScene*scene,uint32_t only_npc,bool r
   }
   if(duplicate_chair)continue;
   const SofAssignmentView*existing=assignment(a,na,saved->npc_id);bool keep=false,waiting=false;
+  uint32_t prior_chair=0;
   if(existing){
    if(existing->status==SOF_STATUS_RELEASE_PENDING){
     if(allow_handoffs&&((replace_seat&&existing->entity==actor->entity&&existing->chair==target)||
                          (ctl.recall.active&&was_departed(saved->npc_id))))waiting=true;
     else{if(skip_recall_seat(report,saved->npc_id,"wait for the resident to finish releasing"))continue;return false;}
-   }else if(existing->chair!=target){if(skip_recall_seat(report,saved->npc_id,"resident already assigned to a different chair"))continue;return false;}
+   }else if(existing->chair!=target){
+    if(switching&&existing->status==SOF_STATUS_HOLDING&&existing->entity==actor->entity&&
+       sof_native_observe_seated_in_chair(saved->npc_id,existing->chair)){
+     prior_chair=existing->chair;waiting=true;
+    }else{if(skip_recall_seat(report,saved->npc_id,"resident already assigned to a different chair"))continue;return false;}
+   }
    else keep=true;
   }
   bool occupied=false;
@@ -351,6 +363,11 @@ static bool plan_recall(EmfWorld*w,const SofScene*scene,uint32_t only_npc,bool r
     }
     plan->replacement_npc=a[j].npc_id;
     if(a[j].status!=SOF_STATUS_RELEASE_PENDING)plan->release_assignment=a[j].npc_id;
+   }else if(switching&&a[j].status==SOF_STATUS_HOLDING&&chair->owner&&a[j].entity==chair->owner){
+    /* The owner must itself have a verified move in this same layout.
+     * Check dependencies after every destination has been resolved. */
+    const RecallResult*other=recall_result(report,a[j].npc_id);
+    if(!other){occupied=true;break;}
    }else if(!(allow_handoffs&&ctl.recall.active&&was_departed(a[j].npc_id)&&a[j].status==SOF_STATUS_RELEASE_PENDING)){
     occupied=true;break;
    }
@@ -358,7 +375,7 @@ static bool plan_recall(EmfWorld*w,const SofScene*scene,uint32_t only_npc,bool r
   }
   if(occupied){if(skip_recall_seat(report,saved->npc_id,"chair already assigned to another resident"))continue;return false;}
   plan->rows[plan->count++]=(RecallRow){.npc=saved->npc_id,.entity=actor->entity,.chair=target,.owner=chair->owner,.existing=keep,
-   .waiting=waiting,.origin=keep?existing->origin_tag:0};
+   .waiting=waiting,.prior_chair=prior_chair,.origin=keep?existing->origin_tag:0};
  }
  if(!plan->count&&!report){feedback("No seats requested: %zu residents at bedtime. Recall during daytime.",plan->asleep);return false;}
  /* Gatherings can move only their own participants. An explicit single-seat
@@ -366,6 +383,18 @@ static bool plan_recall(EmfWorld*w,const SofScene*scene,uint32_t only_npc,bool r
  for(size_t i=0;i<plan->count;i++){
   RecallRow*row=&plan->rows[i];RecallResult *result=recall_result(report,row->npc);
   if(!row->owner||(result&&result->outcome==RECALL_FAILED))continue;
+  if(row->prior_chair){
+   /* Leave a known seat only for a free chair or a verified swap.
+    * A stale or duplicate lease cannot justify releasing the first seat. */
+   for(size_t j=0;j<plan->count;j++){
+    const RecallRow*other=&plan->rows[j];
+    if(other->entity==row->owner&&other->prior_chair==row->chair&&other->npc!=row->npc){
+     row->blocker=other->npc;break;
+    }
+   }
+   if(!row->blocker)skip_recall_seat(report,row->npc,"destination still claimed, kept current seat");
+   continue;
+  }
   if(row->owner==row->entity){
    /* owner=self can mean an approach or a leftover lease on another activity.
     * Preserve genuine native Sitting/adoption and already-owned mod seats. */
@@ -408,7 +437,12 @@ static bool plan_recall(EmfWorld*w,const SofScene*scene,uint32_t only_npc,bool r
   RecallRow row=plan->rows[i];RecallResult *result=recall_result(report,row.npc);
   if(result&&result->outcome==RECALL_FAILED)continue;
   plan->rows[keep++]=row;
-  if(row.blocker)add_blocker(plan,&plan->rows[keep-1],row.blocker);
+  if(row.blocker){
+   bool staff_release=false;
+   for(size_t j=0;j<plan->count;j++)
+    if(plan->rows[j].npc==row.blocker&&plan->rows[j].prior_chair==row.chair)staff_release=true;
+   if(!staff_release)add_blocker(plan,&plan->rows[keep-1],row.blocker);
+  }
   if(row.stale)plan->stale_chairs[plan->stale_count++]=row.chair;
   plan->waiting|=row.waiting;
   if(!row.existing)plan->new_count++;
@@ -447,6 +481,24 @@ static bool queue_recall(const SofScene*scene,const RecallPlan*plan,uint64_t ori
  feedback("%s: %zu summon-and-sit requests queued; %zu skipped for bedtime. Sitting not yet confirmed.",scene->name,queued,plan->asleep);return true;
 }
 static bool request_departures(const RecallPlan*plan){
+ /* plan_recall already omitted unavailable residents and dependent seats.
+  * Validate every outgoing chair again before releasing any of them. */
+ if(sof_preset_number(ctl.recall.scene.id)){
+  for(size_t i=0;i<plan->count;i++){
+   const RecallRow*row=&plan->rows[i];
+   if(!row->prior_chair)continue;
+   if(ctl.recall.departed_count>=SOF_SCENE_ASSIGNMENTS||
+      !sof_native_observe_seated_in_chair(row->npc,row->prior_chair)){
+    cancel_recall();feedback("A seat changed. Load the layout again.");return false;
+   }
+  }
+  for(size_t i=0;i<plan->count;i++){
+   const RecallRow*row=&plan->rows[i];
+   if(!row->prior_chair||was_departed(row->npc))continue;
+   ctl.recall.departed[ctl.recall.departed_count++]=row->npc;
+   sof_native_release(row->npc);
+  }
+ }
  if(plan->release_assignment)sof_native_release(plan->release_assignment);
  for(size_t i=0;i<plan->stale_count;i++)if(sof_native_release_stale_seat(plan->stale_chairs[i])==SOF_STALE_SEAT_REFUSED&&!ctl.recall.partial){
   feedback("Recall stopped: an occupied chair could not be verified as unused.");cancel_recall();return false;
@@ -733,6 +785,9 @@ static void execute(EmfWorld*w,const Intent*i){
  if(i->action==SOF_UI_SCENE_RENAME){rename_preset(i->key,i->name);return;}
  if(i->action==SOF_UI_SET_AUTO_GUEST){set_auto_guest(i->npc_id,i->enabled);return;}
  if(!controls(s)){feedback("Enable resident controls first.");return;}
+ if(i->action==SOF_UI_WARDROBE_LINK||i->action==SOF_UI_WARDROBE_CLEAR){
+  lv_action(w,s,i->npc_id,i->action==SOF_UI_WARDROBE_CLEAR);return;
+ }
  if(i->action==SOF_UI_GATHERING_BEDTIME){set_gathering_bedtime(i->enabled);return;}
  if(i->action==SOF_UI_MUSIC_REPEAT){ctl.repeat_song=i->enabled;return;}
  if(i->action==SOF_ACTION_MUSIC_START){music_start(w,s,GetTickCount64(),i->key);return;}
@@ -1124,6 +1179,8 @@ bool sof_native_external_needs_roster(void){
  return sof_ui_is_open()||ctl.pending||ctl.recall.active||ctl.auto_aim||ctl.auto_pending||ctl.routines;
 }
 void sof_native_external_prepare(void){
+ lv_prepare(sof_native_api());
+ talk_prepare();
  HMODULE module=NULL;
  if(GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCSTR)(uintptr_t)sof_native_external_prepare,&module)){
   DWORD n=GetModuleFileNameW(module,ctl.module_directory,SOF_WORLD_PATH);
@@ -1208,6 +1265,8 @@ static bool menu_pointer_visible(void){
  return !GetCursorInfo(&cursor)||(cursor.flags&CURSOR_SHOWING)!=0;
 }
 void sof_native_external_fault(uint32_t code,const char *stage){
+ talk_reset();
+ lv_reset();
  sof_preset_dialog_cancel();
  ctl.bound=false;ctl.routines=false;ctl.content.schedule_enabled=false;ctl.pending=0;
  music_stop();
@@ -1276,6 +1335,8 @@ void sof_native_external_tick(EmfWorld*w){
  if(!ctl.initialized)initialize();if(!ctl.initialized)return;
  SofNativeStatus s=sof_native_status();uint64_t now=GetTickCount64();
  if(s.session!=ctl.session||s.slot!=ctl.slot||s.load_generation!=ctl.load_generation){
+  talk_reset();
+  lv_reset();
   music_stop();
   cancel_recall();sof_ui_close();ctl.ui_epoch++;ctl.ui_after=0;
   memset(&ctl.recall_report,0,sizeof ctl.recall_report);
@@ -1289,6 +1350,8 @@ void sof_native_external_tick(EmfWorld*w){
  poll_rename_prompt(w);
  size_t count=ctl.pending;ctl.pending=0;for(size_t i=0;i<count;i++)if(ctl.intents[i].action==SOF_UI_ACTION_MENU){capture_ui_target(w);sof_ui_toggle(w);}else execute(w,&ctl.intents[i]);
  recall_tick(w,sof_native_status(),now);
+ talk_update(w,sof_native_status(),now);
+ lv_host_tick(w,sof_native_status(),now);
  if(now>=ctl.routine_after){ctl.routine_after=now+1000;routine_tick(w,sof_native_status());}
  music_tick(w,sof_native_status(),now);
  bool focused=foreground();
@@ -1300,7 +1363,7 @@ void sof_native_external_tick(EmfWorld*w){
     (GetAsyncKeyState(VK_CONTROL)&0x8000)!=0&&(GetAsyncKeyState(VK_LMENU)&0x8000)!=0;
  ctl.menu_letter_down=letter_down;
  /* Open on release so the opening press cannot also close the stock EMF window. */
- if(!focused||rename_active||alternate_menu||sof_ui_is_open())ctl.menu_open_pending=false;
+ if(!focused||rename_active||alternate_menu||sof_ui_is_open()||panel.visible)ctl.menu_open_pending=false;
  else if(menu&&!ctl.menu_down)ctl.menu_open_pending=true;
  bool open_from_f8=!menu&&ctl.menu_open_pending;
  if(!menu)ctl.menu_open_pending=false;
@@ -1345,9 +1408,10 @@ void sof_native_external_tick(EmfWorld*w){
    guests[i]=(SofUiGuest){npc,sof_native_resident_name(npc),auto_guest_included(npc),resident(r,nr,npc)!=NULL};
   }
   summary.guests=guests;summary.guest_count=roster;summary.guest_list_valid=ctl.guest_list_valid;
+  lv_summary(&summary,s.selected_npc_id);
   sof_ui_update(w,s.selected_npc_id,&summary);
   update_staff_hint(s,a,na,r,nr);
  }
- if((open_from_f8||alternate_menu)&&ctl.ui_ready&&!sof_preset_dialog_active()){if(!sof_ui_is_open())capture_ui_target(w);sof_ui_toggle(w);}
+ if((open_from_f8||alternate_menu)&&!panel.visible&&ctl.ui_ready&&!sof_preset_dialog_active()){if(!sof_ui_is_open())capture_ui_target(w);sof_ui_toggle(w);}
  ctl.menu_down=menu;
 }

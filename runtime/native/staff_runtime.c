@@ -1016,10 +1016,10 @@ __declspec(dllexport) bool emf_mod_load(const EmfApi *api){
  const size_t minimum=offsetof(EmfApi,program_write_other)+sizeof(api->program_write_other);
  if(!api||api->size<minimum||api->version<49)return false;
  EmfGameBuild b={0};b.size=sizeof b;
- if(!api->game_build||!api->game_build(&b)||b.server)return false;
- if(!strcmp(b.sha256,SOF_1317040_SHA256))engine=&sof_1317040;
- else {
-  if(api->log)api->log("sof_seat","Unsupported game executable %s; native seating is inactive.",b.sha256);
+ if(!api->game_build||!api->game_build(&b))return false;
+ const SofEngineProfile *profile=sof_engine_profile(&b);
+ if(!profile){
+  if(api->log)api->log("sof_seat","Unsupported game executable %.64s; native seating is inactive.",b.sha256);
   return false;
  }
  if(!api->resolve||!api->hook||!api->hook_address||!api->get_template_component||!api->get_component||!api->on_tick||!api->server_session||!api->on_load||!api->notify||!api->register_command||!api->command_reply||!api->for_each_entity||!api->local_player||!api->world_kind||!api->register_program_def||!api->emit_event||!api->hud_set||!api->singleton||!api->program_read_other||!api->program_write_other){
@@ -1027,6 +1027,10 @@ __declspec(dllexport) bool emf_mod_load(const EmfApi *api){
   return false;
  }
  uintptr_t base=(uintptr_t)GetModuleHandleW(NULL);
+ /* write_common and current_entity bound the checked RVAs in both profiles. */
+ if(!base||base!=b.module_base||b.text_rva>profile->write_common||
+    (uint64_t)b.text_rva+b.text_size<=profile->current_entity)return false;
+ engine=profile;
  native.current_entity=current_entity;native.reserve=reserve_chair;
  native.set_state=(void(*)(void*,uint8_t))api->resolve("NpcSetState");
  native.set_decision=(void(*)(void*,uint8_t))(base+engine->set_decision);
@@ -1087,7 +1091,7 @@ __declspec(dllexport) bool emf_mod_load(const EmfApi *api){
  g->register_command("sof.worker.inspect"," <persistent npcId>: read copied before/after worker observations",command_worker_inspect,0);
  g->register_command("sof.worker.begin"," <persistent npcId>: begin a fresh diagnostic range without changing the native task",command_worker_begin,0);
  g->register_command("sof.align.inspect"," <persistent npcId>: copied native arrival-call diagnostics",command_alignment_inspect,0);
- g->log("sof_seat","0.2.19 RC4 standalone EMF 0.6.24. Chair controls start paused. F7 seat, F6 release, F8 manager.");
+ g->log("sof_seat","0.2.20 standalone EMF API 49. Controls start paused. F7 seat, F6 release, F8 manager and cosmetic outfits.");
  return true;
 }
 

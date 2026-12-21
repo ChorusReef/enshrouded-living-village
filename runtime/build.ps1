@@ -16,7 +16,7 @@ try {
  if($LASTEXITCODE -ne 0){throw 'World setup test build failed'}
  & (Join-Path $build 'test_world_binding.exe')
  if($LASTEXITCODE -ne 0){throw 'World setup tests failed'}
- & $compiler cc -std=c11 -fms-extensions -Wall -Wextra -Werror -O1 -s -shared controller.c world_binding.c target_model.c native\staff_runtime.c native\assignment_pool.c native\seat_kernel.c native\home_guard.c content\content.c ui\ui.c ui\preset_dialog.c ui\preset_dialog.rc music\shared-source\audio.c music\shared-source\audio_settings.c -o (Join-Path $build 'resident_controls.dll') -luser32 -lxaudio2_9 -lshell32 -lole32 -luuid -ladvapi32
+ & $compiler cc -std=c11 -fms-extensions -Wall -Wextra -Werror -O1 -s -shared controller.c wardrobe/wardrobe_render.c world_binding.c target_model.c native\staff_runtime.c native\assignment_pool.c native\seat_kernel.c native\home_guard.c content\content.c ui\ui.c ui\preset_dialog.c ui\preset_dialog.rc music\shared-source\audio.c music\shared-source\audio_settings.c -o (Join-Path $build 'resident_controls.dll') -luser32 -lxaudio2_9 -lshell32 -lole32 -luuid -ladvapi32
  if($LASTEXITCODE -ne 0){throw 'Integrated resident controls build failed'}
  'Integrated candidate compiled; not installed and not yet verified in-game.'
 } finally {Pop-Location}

@@ -61,7 +61,9 @@ typedef enum SofUiAction {
     SOF_UI_MUSIC_START = 1001,
     SOF_UI_MUSIC_STOP,
     SOF_UI_MUSIC_REPEAT,
-    SOF_UI_GATHERING_BEDTIME
+    SOF_UI_GATHERING_BEDTIME,
+    SOF_UI_WARDROBE_LINK,
+    SOF_UI_WARDROBE_CLEAR
 } SofUiAction;
 
 typedef struct SofUiRequest {
@@ -138,6 +140,8 @@ typedef struct SofUiSummary {
     size_t guest_count;
     bool guest_list_valid;
     const char *visit_recovery;
+    bool wardrobe_supported, wardrobe_linked, wardrobe_busy;
+    const char *wardrobe_status;
 } SofUiSummary;
 
 /* Single overlay panel. Call update from the host server on_tick before opening.

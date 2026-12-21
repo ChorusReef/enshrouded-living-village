@@ -1,0 +1,9 @@
+{
+  "id": "resident_controls",
+  "name": "Only Staff Fans",
+  "version": "0.2.20",
+  "description": "Seating, named presets, seated music and cosmetic mannequin outfits for configured Local worlds on Windows 1326332 and 1317040. Starts paused.",
+  "authors": ["Chorus Reef Productions"],
+  "emf": 49,
+  "side": "client"
+}

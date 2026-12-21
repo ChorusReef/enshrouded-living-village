@@ -5,6 +5,7 @@
 #include <math.h>
 #include <string.h>
 #include "emf_api.h"
+#include "../runtime/native/engine_build.h"
 #include "world_binding.h"
 
 typedef struct {double x,y,z;} Point;
@@ -23,9 +24,11 @@ typedef struct {
     bool reached_pad,walked_after_pad; int verifying;
     Sample prev;
     Point pose,landing,floor;
-    bool have_floor,exit_failed,tested_floor;
+    bool have_floor,exit_failed,morning_query;
     uint32_t floor_query,talk_player;
-    unsigned talk_probes;
+    unsigned talk_probes,morning_probes,morning_moves;
+    float end_sign;
+    ULONGLONG next_attempt;
     ULONGLONG interaction_at;
     ULONGLONG issue,woke;
     unsigned requests,failures;
@@ -50,7 +53,18 @@ static uint32_t altars[64],altar_count,session;
 static bool allowed;
 static SofWorldSetup setup;
 static const EmfApi *api;
-static ULONGLONG next_sample,next_scan,last_tick,last_order;
+static ULONGLONG next_sample,next_scan,last_order,next_probe;
+static uint32_t players[32];
+static unsigned player_count;
+/* EMF 0.6.25 serializes and flushes each log line on the caller's thread.
+   Keep file I/O out of server ticks and callbacks, including slow-tick reports.
+   Load and world binding diagnostics remain available in release builds. */
+#ifdef LV_BED_RECOVERY_TRACE
+static ULONGLONG last_tick;
+#define RALLY_TRACE(...) api->log("resident_rally",__VA_ARGS__)
+#else
+#define RALLY_TRACE(...) ((void)0)
+#endif
 static double hour;
 static float f32(const unsigned char*p){ float v;memcpy(&v,p,4);return v; }
 static Point vec(const unsigned char*p){return (Point){f32(p),f32(p+4),f32(p+8)};}
@@ -141,27 +155,40 @@ static uint32_t rally(EmfWorld*w,const Resident*r,const Sample*s,Point*out){
 static void moved(EmfWorld*w,const EmfTeleportResult*result,void*unused){
     (void)w;(void)unused;
     if(!result || (result->flags&EMF_TELEPORT_SESSION_ENDED))return;
-    api->log("resident_rally","transport entity=%u status=%u flags=%u position=%.2f,%.2f,%.2f reason=%s",result->entity,result->status,result->flags,result->x,result->y,result->z,result->reason?result->reason:"");
+    RALLY_TRACE("transport entity=%u status=%u flags=%u position=%.2f,%.2f,%.2f reason=%s",result->entity,result->status,result->flags,result->x,result->y,result->z,result->reason?result->reason:"");
 }
 static void issue(EmfWorld*w,Resident*r,Point p,uint32_t altar,ULONGLONG now){
     EmfTeleport t={.size=sizeof t,.entity=r->entity,.x=p.x,.y=p.y,.z=p.z,.spawn_point=altar,.cb=moved};
     bool accepted=api->teleport(w,&t);
     r->reached_pad=r->walked_after_pad=false; r->verifying=accepted?(altar?2:1):0;r->landing=p;r->altar=altar;r->issue=last_order=now;
-    api->log("resident_rally","order npc=%u bed=%u altar=%u accepted=%u target=%.2f,%.2f,%.2f",r->npc,r->prev.bed,altar,accepted,p.x,p.y,p.z);
+    RALLY_TRACE("order npc=%u bed=%u altar=%u accepted=%u target=%.2f,%.2f,%.2f",r->npc,r->prev.bed,altar,accepted,p.x,p.y,p.z);
 }
-/* The trial only uses a floor point this resident walked through while
-   approaching this exact bed. Check it again at wake time on the same storey. */
-static bool beside(const Sample*s,Point floor){
+/* Prefer a point seen during the approach. Bed-relative candidates still
+   need a fresh, short, level path on the resident's own walking grid. */
+static bool near_floor(const Sample*s,Point floor,double limit){
     double across=hypot(s->pos.x-floor.x,s->pos.z-floor.z);
     double drop=s->pos.y-floor.y;
-    return across>=.4 && across<=2.25 && drop>=.2 && drop<=1.1;
+    return across>=.4 && across<=limit && drop>=.2 && drop<=1.1;
+}
+static bool beside(const Sample*s,Point floor){
+    return near_floor(s,floor,2.25);
+}
+/* A wake animation can carry the resident across their own mattress. Check
+   both the old pose and the actual bed centre before declaring an exit. */
+static bool within_bed(const Resident*r,const Sample*s){
+    return hypot(s->pos.x-r->pose.x,s->pos.z-r->pose.z)<=1.65 &&
+           hypot(s->pos.x-s->bed_pos.x,s->pos.z-s->bed_pos.z)<=1.45;
 }
 static bool released_on_bed(const Resident*r,const Sample*s){
     return s->state>=3 && s->state<=7 && !s->reservation && !s->pending_finish &&
-           s->decision!=5 && s->target!=s->bed && distance(s->pos,r->pose)<1.25 &&
+           s->decision!=5 && s->target!=s->bed && within_bed(r,s) &&
            fabs(s->pos.y-r->pose.y)<.24;
 }
 static bool clear_floor(EmfWorld*w,const Resident*r,Point p){
+    for(unsigned i=0;i<player_count;i++){
+        const unsigned char*t=part(w,players[i],41600356,56,false);
+        if(t && distance(position(t),p)<.9)return false;
+    }
     for(size_t i=0;i<resident_count;i++){
         const Resident*other=residents[i];
         if(!other->entity || other==r)continue;
@@ -170,6 +197,37 @@ static bool clear_floor(EmfWorld*w,const Resident*r,Point p){
            (other->verifying && distance(other->landing,p)<.9))return false;
     }
     return true;
+}
+/* Probe 0 is the observed approach. The offsets rotate with the bed. */
+static bool bedside_candidate(EmfWorld*w,Resident*r,const Sample*s,unsigned*probe){
+    static const float talk[][2]={{1.35f,0},{-1.35f,0},{0,1.65f},{0,-1.65f}};
+    if(!*probe){
+        ++*probe;
+        if(r->have_floor && beside(s,r->floor) && clear_floor(w,r,r->floor))return true;
+    }
+    if(*probe>4)return false;
+    const unsigned char*t=part(w,s->bed,41600356,56,false);
+    unsigned i=(*probe)++-1;
+    if(!t)return false;
+    unsigned char o[40]={0};
+    if(r->morning_query){
+        /* In the observed bunkhouse the length of a bed runs along local X.
+           A 1.35 m landing can put the actor right back on the frame. */
+        if(!i){
+            float one=1;
+            memcpy(o,&one,4);
+            Point axis=offset_point(t,o);
+            r->end_sign=((axis.x-s->bed_pos.x)*(s->pos.x-s->bed_pos.x)+
+                         (axis.z-s->bed_pos.z)*(s->pos.z-s->bed_pos.z))>0?1.f:-1.f;
+        }
+        float x=i<2?(i?-2.f:2.f)*r->end_sign:0.f;
+        float z=i<2?0.f:(i==2?1.35f:-1.35f);
+        memcpy(o,&x,4);memcpy(o+8,&z,4);
+    }else{
+        memcpy(o,&talk[i][0],4);memcpy(o+8,&talk[i][1],4);
+    }
+    r->floor=offset_point(t,o);
+    return near_floor(s,r->floor,r->morning_query && i<2?2.75:2.25) && clear_floor(w,r,r->floor);
 }
 /* Public server interaction event. NPC proximity alone cannot arm this rescue. */
 static void interaction(EmfWorld*w,const void*event,uint32_t size,void*unused){
@@ -199,27 +257,37 @@ static void floor_checked(EmfWorld*w,uint32_t id,const EmfPathResult*res,const E
     r->floor_query=0;
     Sample s={0};
     if(!w || !r->woke || r->wake_used || !sample(w,r,&s) || !unchanged(&r->prev,&s) ||
-       ((!(s.radius>0) || !released_on_bed(r,&s)) && !talking_on_bed(r,&s)) || api->villager_moving(w,r->entity))return;
+       s.owner!=r->npc || api->villager_moving(w,r->entity))return;
+    ULONGLONG now=GetTickCount64();
+    if(r->morning_query){
+        if(!r->slept || now-r->woke>=90000 || !(s.radius>0) || !released_on_bed(r,&s) ||
+           (last_order && now-last_order<800))return;
+    }else if(!talking_on_bed(r,&s))return;
     if(!res || res->status!=EMF_PATH_FOUND || !res->reaches || !points ||
-       res->count<2 || res->count>8 || !(res->length<=2.0))return;
+       res->count<2 || res->count>8 || !(res->length>=.35 && res->length<=2.0))return;
     for(unsigned i=0;i<res->count;i++)
-        if(points[i].move || fabs(points[i].y-r->floor.y)>.18)return;
+        if(points[i].move || !(fabs(points[i].y-r->floor.y)<=.18))return;
     EmfPathPoint end=points[res->count-1];
     Point p={end.x,end.y,end.z};
     if(r->talk_player){
         const unsigned char*t=part(w,r->talk_player,41600356,56,false);
         if(!t || distance(position(t),p)<.85)return;
     }
-    if(distance(p,r->floor)>.22 || !beside(&s,p) || !clear_floor(w,r,p))return;
-    r->wake_used=true;
-    issue(w,r,p,0,GetTickCount64());
+    bool at_end=r->morning_query && (r->morning_probes==2 || r->morning_probes==3);
+    if(!(distance(p,r->floor)<=.22) || !near_floor(&s,p,at_end?2.75:2.25) || !clear_floor(w,r,p))return;
+    issue(w,r,p,0,now);
+    r->wake_used=r->verifying!=0;
+    if(r->wake_used && r->morning_query)r->morning_moves++;
     if(r->verifying)r->verifying=3;
-    api->log("resident_rally","bedside_rescue npc=%u bed=%u displacement=%.2f drop=%.2f",r->npc,s.bed,distance(s.pos,p),s.pos.y-p.y);
+    RALLY_TRACE("bedside_rescue npc=%u bed=%u displacement=%.2f drop=%.2f",r->npc,s.bed,distance(s.pos,p),s.pos.y-p.y);
 }
 static void check_floor(EmfWorld*w,Resident*r,const Sample*s){
     Point p=r->floor;
     double x=p.x-s->bed_pos.x,z=p.z-s->bed_pos.z,length=hypot(x,z);
     if(length<.1)return;
+    /* For a bed-relative candidate follow the aisle, avoiding a start
+       inside the bed opposite. The witnessed approach keeps its old check. */
+    if(r->morning_query && r->morning_probes>1){double tmp=x;x=z;z=-tmp;}
     EmfPathQuery q={.size=sizeof q,.owner=r->entity,.as_entity=r->entity,.max_nodes=48,
         .from={(float)(p.x+.75*x/length),(float)p.y,(float)(p.z+.75*z/length)},
         .to={(float)p.x,(float)p.y,(float)p.z}};
@@ -237,7 +305,7 @@ static void update(EmfWorld*w,Resident*r,ULONGLONG now){
         return;
     }
     if(r->seen&&!unchanged(&r->prev,&s)){
-        api->log("resident_rally","assignment_or_bed_changed npc=%u",r->npc);
+        RALLY_TRACE("assignment_or_bed_changed npc=%u",r->npc);
         clear_history(r);
     }
     if(!(hour>=0 && hour<24 && s.wake_hour>=0 && s.wake_hour<24 && s.sleep_hour>=0 && s.sleep_hour<24 && s.sleep_hour!=s.wake_hour))return;
@@ -246,7 +314,7 @@ static void update(EmfWorld*w,Resident*r,ULONGLONG now){
     if(r->seen && s.query_time!=r->prev.query_time)r->requests++;
     if(approach && r->approaching && fresh_failure(&r->prev,&s)){
         r->failed=true;r->failures++;
-        api->log("resident_rally","bed_path_failure npc=%u bed=%u result=%u walker=%u haveSleepPose=%u",r->npc,s.bed,s.result,s.walker,r->pose_known);
+        RALLY_TRACE("bed_path_failure npc=%u bed=%u result=%u walker=%u haveSleepPose=%u",r->npc,s.bed,s.result,s.walker,r->pose_known);
     }
     if(approach && !r->approaching)r->have_floor=false;
     if(approach && r->seen && s.walker==2 && distance(s.pos,r->prev.pos)>.02 &&
@@ -256,22 +324,29 @@ static void update(EmfWorld*w,Resident*r,ULONGLONG now){
     }
     if(!approach)r->failed=false;
     if(!night)r->night_used=false;
-    if(!r->seen || r->prev.state!=s.state)api->log("resident_rally","state npc=%u state=%u bed=%u target=%u hour=%.2f bedtime=%.2f wake=%.2f range=%.1f",r->npc,s.state,s.bed,s.target,hour,s.sleep_hour,s.wake_hour,s.radius);
+    if(!r->seen || r->prev.state!=s.state)RALLY_TRACE("state npc=%u state=%u bed=%u target=%u hour=%.2f bedtime=%.2f wake=%.2f range=%.1f",r->npc,s.state,s.bed,s.target,hour,s.sleep_hour,s.wake_hour,s.radius);
     if(r->seen && r->pose_known && r->prev.state==8 && s.state!=8){
-        api->log("resident_rally","wake_exit npc=%u bed=%u sleepPos=%.2f,%.2f,%.2f firstAwakePos=%.2f,%.2f,%.2f bedPos=%.2f,%.2f,%.2f pendingFinish=%u walker=%u result=%u",
+        RALLY_TRACE("wake_exit npc=%u bed=%u sleepPos=%.2f,%.2f,%.2f firstAwakePos=%.2f,%.2f,%.2f bedPos=%.2f,%.2f,%.2f pendingFinish=%u walker=%u result=%u",
             r->npc,s.bed,r->pose.x,r->pose.y,r->pose.z,s.pos.x,s.pos.y,s.pos.z,
             s.bed_pos.x,s.bed_pos.y,s.bed_pos.z,s.pending_finish,s.walker,s.result);
     }
     if(asleep(r,&s)){
         r->pose=s.pos;r->pose_known=true;
-        if(night){r->slept=true;r->wake_used=false;r->woke=0;r->tested_floor=false;r->exit_failed=false;}
+        if(night){
+            r->slept=true;r->wake_used=false;r->woke=0;r->morning_probes=0;
+            r->next_attempt=0;r->exit_failed=false;r->morning_moves=0;
+            if(r->morning_query)r->floor_query=0;
+        }
     }
     if(r->verifying){
         bool sleeping=asleep(r,&s);
         bool walking=s.walker==2 && r->seen && distance(s.pos,r->prev.pos)>.02 && distance(s.pos,r->landing)>.7;
         if(r->verifying>=2){if(r->reached_pad && walking)r->walked_after_pad=true; if(distance(s.pos,r->landing)<.9)r->reached_pad=true;}
         if(now-r->issue>=10000 || (r->verifying==1 && sleeping)){
-            api->log("resident_rally","followup npc=%u mode=%d state=%u assignedBed=%u owner=%u reservation=%u target=%u sleepingInBed=%u padObserved=%u subsequentWalk=%u distanceFromDestination=%.2f walker=%u result=%u requestsObserved=%u failuresObserved=%u",r->npc,r->verifying,s.state,s.bed,s.owner,s.reservation,s.target,sleeping,r->reached_pad,r->walked_after_pad,distance(s.pos,r->landing),s.walker,s.result,r->requests,r->failures);
+            RALLY_TRACE("followup npc=%u mode=%d state=%u assignedBed=%u owner=%u reservation=%u target=%u sleepingInBed=%u padObserved=%u subsequentWalk=%u distanceFromDestination=%.2f walker=%u result=%u requestsObserved=%u failuresObserved=%u",r->npc,r->verifying,s.state,s.bed,s.owner,s.reservation,s.target,sleeping,r->reached_pad,r->walked_after_pad,distance(s.pos,r->landing),s.walker,s.result,r->requests,r->failures);
+            if(r->verifying==3 && r->morning_query && r->morning_moves==1 &&
+               !night && !r->walked_after_pad && released_on_bed(r,&s))
+                r->wake_used=false; /* still on the mattress, try the next unused candidate */
             r->verifying=0;
         }
     }
@@ -288,45 +363,56 @@ static void update(EmfWorld*w,Resident*r,ULONGLONG now){
             }
         }
         if(known)issue(w,r,target,0,now);
-        else api->log("resident_rally","rescue_skipped_no_bed_pose npc=%u bed=%u",r->npc,s.bed);
+        else RALLY_TRACE("rescue_skipped_no_bed_pose npc=%u bed=%u",r->npc,s.bed);
     }
     if(r->talk_player && now>=r->interaction_at && now-r->interaction_at>15000 && !r->floor_query)
         r->talk_player=0;
     if(!r->wake_used && !r->floor_query && r->talk_probes<5 && talking_on_bed(r,&s)){
         r->woke=now;
-        unsigned probe=r->talk_probes++;
-        if(probe || !r->have_floor || !beside(&s,r->floor)){
-            if(!probe)probe=++r->talk_probes-1;
-            const unsigned char*t=part(w,s.bed,41600356,56,false);
-            if(t){
-                static const float offsets[][2]={{1.35f,0},{-1.35f,0},{0,1.65f},{0,-1.65f}};
-                unsigned char o[40]={0};
-                memcpy(o,&offsets[probe-1][0],4);memcpy(o+8,&offsets[probe-1][1],4);
-                r->floor=offset_point(t,o);
-            }
-        }
-        if(beside(&s,r->floor) && clear_floor(w,r,r->floor))check_floor(w,r,&s);
+        r->morning_query=false;
+        if(bedside_candidate(w,r,&s,&r->talk_probes))check_floor(w,r,&s);
     }
     if(night && r->woke && !r->talk_player){r->slept=false;r->woke=0;}
     if(!night && r->slept && s.state!=8 && !r->wake_used){
-        if(!r->woke || s.pending_finish || s.reservation || s.state==13 || s.target==s.bed)r->woke=now;
-        if(fabs(s.pos.y-r->pose.y)>.35 || distance(s.pos,r->pose)>1.6){
-            r->wake_used=true;
-            api->log("resident_rally","independent_exit npc=%u bed=%u",r->npc,s.bed);
+        /* AvoidBuildingCursor can hold the wake pose for minutes. Give the
+           game its normal exit interval after the cursor actually clears.
+           A failed dodge says nothing about the route out of bed. */
+        bool building=s.state==14 || r->prev.state==14;
+        if(!r->woke || s.pending_finish || s.reservation || s.state==13 || s.target==s.bed || building){
+            r->woke=now;
+            if(r->morning_query)r->floor_query=0;
         }
-        if((s.walker==9||s.walker==10) && s.walker!=r->prev.walker)r->exit_failed=true;
-        if(s.result>=2 && s.result<=9 &&
-           (s.result!=r->prev.result || s.result_tick!=r->prev.result_tick))r->exit_failed=true;
-        if(now-r->woke>=30000 && !s.pending_finish && s.state!=13 && !s.reservation && s.target!=s.bed && !r->exit_failed){r->wake_used=true;api->log("resident_rally","morning_skipped npc=%u range=%.1f bases=%u state=%u pending=%u",r->npc,s.radius,altar_count,s.state,s.pending_finish);}
-        else if(!r->wake_used && !r->floor_query && r->exit_failed && now-r->woke>=3500 && released_on_bed(r,&s) && !r->verifying && now-last_order>=800 && !s.pending_finish && !s.reservation && s.target!=s.bed && s.decision!=5
-                && (s.state==3||s.state==4||s.state==5||s.state==6||s.state==7) && !api->villager_moving(w,r->entity)){
-            if(s.radius>0 && !r->tested_floor && r->have_floor && beside(&s,r->floor)){
-                r->tested_floor=true;
+        if(fabs(s.pos.y-r->pose.y)>.35 || !within_bed(r,&s)){
+            r->wake_used=true;
+            RALLY_TRACE("independent_exit npc=%u bed=%u",r->npc,s.bed);
+        }
+        if(building)r->exit_failed=false;
+        else if(((s.walker==9||s.walker==10) && s.walker!=r->prev.walker) ||
+                (s.result>=2 && s.result<=9 &&
+                 (s.result!=r->prev.result || s.result_tick!=r->prev.result_tick)))r->exit_failed=true;
+        /* Waking after a load or a time skip often has no witnessed approach
+           and no new walker failure. A sustained released pose is enough to
+           try the aisle. Never run a full set of searches on the dawn tick. */
+        if(now-r->woke>=90000)r->wake_used=true;
+        if(!r->wake_used && !r->floor_query && !r->verifying && s.radius>0 &&
+           now-r->woke>=(r->exit_failed?3500u:8000u) && now>=r->next_attempt &&
+           now-last_order>=800 && released_on_bed(r,&s) && !api->villager_moving(w,r->entity)){
+            while(r->morning_probes<5 && now>=next_probe){
+                r->morning_query=true;
+                if(!bedside_candidate(w,r,&s,&r->morning_probes))continue;
+                next_probe=now+500;
+                r->next_attempt=now+1000;
                 check_floor(w,r,&s);
-            }else{
-            Point pad;
-            uint32_t altar=rally(w,r,&s,&pad);
-            if(altar){r->wake_used=true;issue(w,r,pad,altar,now);}
+                break;
+            }
+            if(r->morning_probes>=5 && now>=r->next_attempt){
+                if(!r->exit_failed)r->wake_used=true;
+                else{
+                    Point pad;
+                    uint32_t altar=rally(w,r,&s,&pad);
+                    r->next_attempt=now+2000;
+                    if(altar){r->wake_used=true;issue(w,r,pad,altar,now);}
+                }
             }
         }
     }
@@ -334,6 +420,7 @@ static void update(EmfWorld*w,Resident*r,ULONGLONG now){
 }
 static void discover(uint32_t id,void*ctx){
     EmfWorld*w=ctx;
+    if(player_count<32 && part(w,id,1878615995,104,false))players[player_count++]=id;
     if(altar_count<64 && base_spawn(w,id))altars[altar_count++]=id;
     uint32_t npc=identity(w,id);
     if(!npc)return;
@@ -348,7 +435,10 @@ static void discover(uint32_t id,void*ctx){
 static void loaded(uint16_t slot,void*u){
     (void)u;allowed=sof_world_load(L"emf/mods/resident_controls",slot,&setup) && sof_world_verify_header(&setup);
     for(size_t i=0;i<resident_count;i++)memset(residents[i],0,sizeof *residents[i]);
-    session=altar_count=0;next_scan=next_sample=last_tick=last_order=0;
+    session=altar_count=player_count=0;next_scan=next_sample=last_order=next_probe=0;
+#ifdef LV_BED_RECOVERY_TRACE
+    last_tick=0;
+#endif
     api->log("resident_rally","slot=%u bound=%u",slot,allowed);
 }
 static void tick(EmfWorld*w,void*u){
@@ -357,27 +447,36 @@ static void tick(EmfWorld*w,void*u){
     if(!current)return;
     if(session && session!=current){allowed=false;return;}session=current;
     ULONGLONG now=GetTickCount64();
-    if(last_tick && now-last_tick>=150)api->log("resident_rally","server_callback_gap_ms=%llu",now-last_tick);
+#ifdef LV_BED_RECOVERY_TRACE
+    if(last_tick && now-last_tick>=150)RALLY_TRACE("server_callback_gap_ms=%llu",now-last_tick);
     last_tick=now;
+#endif
     if(now<next_sample)return;
     next_sample=now+150;
     const unsigned char*clock=api->singleton(w,"g38_daytime::Daytime");
     hour=clock?i64(clock+0x48)/3600e9:-1;
     if(now>=next_scan){
-        altar_count=0;api->for_each_entity(w,discover,w);next_scan=now+30000;
+        altar_count=player_count=0;api->for_each_entity(w,discover,w);next_scan=now+30000;
+#ifdef LV_BED_RECOVERY_TRACE
         size_t tracked=0;
         for(size_t i=0;i<resident_count;i++)tracked+=(residents[i]->entity!=0);
-        api->log("resident_rally","tracked_residents=%zu loaded_flame_altars=%u hour=%.2f",tracked,altar_count,hour);
+        RALLY_TRACE("tracked_residents=%zu loaded_flame_altars=%u hour=%.2f",tracked,altar_count,hour);
+#endif
     }
     for(size_t i=0;i<resident_count;i++){
         Resident*r=residents[i];
         if(r->entity)update(w,r,now);
     }
-    if(GetTickCount64()-now>=10)api->log("resident_rally","sample_ms=%llu",GetTickCount64()-now);
+#ifdef LV_BED_RECOVERY_TRACE
+    if(GetTickCount64()-now>=10)RALLY_TRACE("sample_ms=%llu",GetTickCount64()-now);
+#endif
 }
 __declspec(dllexport) bool emf_mod_load(const EmfApi*a){
     EmfGameBuild b={.size=sizeof b};
     if(!a||a->version<49||a->size<offsetof(EmfApi,villager_moving)+sizeof a->villager_moving||
-       !a->game_build(&b)||b.server||strcmp(b.sha256,"12360f808cd3116e4169269e7f8ffd012cdb37ed38956c8dbfebf3bc0bb4bc33"))return false;
+       !a->game_build||!a->game_build(&b)||!sof_engine_profile(&b))return false;
+    if(!a->on_event||!a->on_load||!a->on_tick||!a->log||!a->server_session||!a->world_kind||
+       !a->singleton||!a->for_each_entity||!a->get_template_component||!a->get_component||
+       !a->villager_moving||!a->path_find||!a->teleport)return false;
     api=a;if(!api->on_event(EMF_WORLD_SERVER,"InteractionAcceptedEvent",24,interaction,NULL))return false;api->on_load(loaded,NULL);api->on_tick(tick,NULL);api->log("resident_rally","Bed rescue ready for configured Local worlds");return true;
 }

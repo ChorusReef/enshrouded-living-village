@@ -1,6 +1,9 @@
-/* Generated from this installed game; not portable to another build. */
+/* Exact client profiles. Keep historical measurements separate from the
+ * supported build list in sof_engine_profile. */
 #ifndef SOF_ENGINE_BUILD_H
 #define SOF_ENGINE_BUILD_H
+#include <string.h>
+#include "vendor/emf_api.h"
 #define SOF_EXE_SHA256 "5d9ef2f140b8ed49e30dbee655841b89d08baec20f799a1817e171a18a850c77"
 #define SOF_CURRENT_TRANSFORM_HASH 41600356u
 #define SOF_CURRENT_TRANSFORM_SIZE 56u
@@ -39,6 +42,27 @@ static const SofEngineProfile sof_1317040 = {
     1480
 };
 #define SOF_1317040_SHA256 "12360f808cd3116e4169269e7f8ffd012cdb37ed38956c8dbfebf3bc0bb4bc33"
+
+/* Steam build 27410447, game data 1326332. */
+static const SofEngineProfile sof_1326332 = {
+    0x22cea0, 0x453480, 0x453740, 0x455d50,
+    0x459160, 0x45e7b0, 0x460ba0, 0x461620,
+    0x461980, 0x462bf0, 0x9654c0, 0x965fa0,
+    0x9b93f0, 0x9c4200, 0x9c6270, 0x9c6710,
+    1480
+};
+#define SOF_1326332_SHA256 "189a2b130a91ebcd87a5735c48e54ec6f6e29f8c91db6d49c3fece672add8478"
+
+/* EMF's build number and digest must agree before any native address is used.
+ * Compare all 65 bytes, including the terminator in the API's fixed buffer. */
+static inline const SofEngineProfile *sof_engine_profile(const EmfGameBuild *build) {
+    if (!build || !build->known || build->server) return NULL;
+    if (build->number == 1326332 && !memcmp(build->sha256, SOF_1326332_SHA256, sizeof build->sha256))
+        return &sof_1326332;
+    if (build->number == 1317040 && !memcmp(build->sha256, SOF_1317040_SHA256, sizeof build->sha256))
+        return &sof_1317040;
+    return NULL;
+}
 
 #define SOF_SERVER_CURSOR_HASH 2191242526u
 #define SOF_SERVER_CURSOR_SIZE 112u

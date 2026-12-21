@@ -3,6 +3,7 @@ local M = {}
 local supported = '1287369|^/game38/branches/release_1.0|2026-11-04T11:17:54.051725Z'
 local function compatible()
     if game.version == supported or
+       game.version == '1326332|^/game38/branches/release_1.0|2026-12-15T11:32:45.315061Z' or
        game.version == '1314962|^/game38/branches/release_1.0|2026-12-01T14:55:24.056177Z' or
        game.version == '1317040|^/game38/branches/release_1.0|2026-12-02T16:26:28.209992Z' then return true end
     print('[Dynamic NPC Dialogue] Inactive on unsupported game data '..tostring(game.version))

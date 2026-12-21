@@ -4,7 +4,8 @@
 #include "vendor/emf_api.h"
 #include "assignment_pool.h"
 /* All operations enqueue intent under the native lock. Accepted != visibly seated.
- * ECS access stays on the provided SERVER on_tick callback. No live pointers escape.
+ * Staff actions use the SERVER callback. Cosmetic display validation also reads
+ * the CLIENT world on its own tick. No live component pointers escape.
  * Only explicitly configured Local worlds are authorized by the bridge. */
 typedef struct {
  uint32_t npc_id,entity,chair,kind,status;

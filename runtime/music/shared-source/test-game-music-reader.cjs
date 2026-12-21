@@ -13,8 +13,8 @@ assert.equal(guid(uuid, 0), '03020100-0504-0706-0809-0a0b0c0d0e0f');
 assert(uuid.equals(beforeGuid), 'GUID parsing mutated its input');
 assert.throws(() => guid(Buffer.alloc(15), 0));
 
-function headerFor(rows, chunks) {
-  const version = Buffer.from(SUPPORTED_VERSION + '\0');
+function headerFor(rows, chunks, build = SUPPORTED_VERSION) {
+  const version = Buffer.from(build + '\0');
   const keys = 144 + version.length, values = keys + rows.length * 32, chunksAt = values + rows.length * 8;
   const header = Buffer.alloc(chunksAt + chunks.length * 20);
   header.write('KFC4');version.copy(header, 144);
@@ -39,6 +39,9 @@ const chunks = [{ offset: 0, compressed: compressed[0].length, start: 0, length:
   { offset: compressed[0].length, compressed: compressed[1].length, start: 40, length: payload.length - 40 }];
 const header = headerFor([row], chunks), originalHeader = Buffer.from(header);
 assert.equal(parseHeader(header).resources.length, 1);
+const current = '1326332|^/game38/branches/release_1.0|2026-12-15T11:32:45.315061Z';
+assert.equal(parseHeader(headerFor([row], chunks, current)).version, current);
+assert.throws(() => parseHeader(headerFor([row], chunks, current.replace('315061Z', '315062Z'))), /Unsupported game data/);
 assert(header.equals(originalHeader), 'Header parsing mutated its input');
 for (const buffer of [Buffer.alloc(10), Buffer.from(header)]) {
   if (buffer.length > 144) buffer.write('future', 144);

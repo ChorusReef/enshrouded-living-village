@@ -214,7 +214,10 @@ static void reset(void){
  for(size_t i=0;i<mock.chair_count;i++){mock.chairs[i].entity=CHAIR_A+(uint32_t)i;mock.chairs[i].setup[3]=1;mock.chairs[i].dynamic[0]=1;set_position(mock.chairs[i].transform,1+2*(double)i,0,0);}set_position(mock.player_transform,0,0,0);
  for(size_t i=0;i<2;i++){mock.residents[i]=(SofResidentView){.npc_id=i?NPC_B:NPC_A,.entity=i?ENTITY_B:ENTITY_A,.spawned=true,.sleep_hour=22,.wake_hour=6};snprintf(mock.residents[i].name,sizeof mock.residents[i].name,"%s",sof_native_resident_name(mock.residents[i].npc_id));}set_hour(8);
  const char *identity=SOF_BOUND_IDENTITY;memcpy(mock.header,"SV2C",4);for(size_t i=0;i<16;i++){unsigned byte=0;CHECK(sscanf(&identity[i*2],"%2x",&byte)==1);mock.header[12+i]=(uint8_t)byte;}
- ctl.api=&mock.api;ctl.initialized=true;ctl.bound=true;ctl.session=17;ctl.slot=8;sof_content_init(&ctl.content);snprintf(ctl.content.world.provider,sizeof ctl.content.world.provider,"%s",SOF_BOUND_PROVIDER);ctl.content.world.slot=8;snprintf(ctl.content.world.identity,sizeof ctl.content.world.identity,"%s",SOF_BOUND_IDENTITY);snprintf(ctl.config_path,sizeof ctl.config_path,"%s/residents.json",mock.directory);mock_world_load(L"",8,&ctl.world);char setup_error[256];CHECK(sof_content_save(&ctl.content,ctl.config_path,setup_error,sizeof setup_error));
+ ctl.api=&mock.api;ctl.initialized=true;ctl.bound=true;ctl.session=17;ctl.slot=8;sof_content_init(&ctl.content);snprintf(ctl.content.world.provider,sizeof ctl.content.world.provider,"%s",SOF_BOUND_PROVIDER);ctl.content.world.slot=8;snprintf(ctl.content.world.identity,sizeof ctl.content.world.identity,"%s",SOF_BOUND_IDENTITY);snprintf(ctl.config_path,sizeof ctl.config_path,"%s/residents.json",mock.directory);mock_world_load(L"",8,&ctl.world);
+ char setup_error[256]={0};bool saved=sof_content_save(&ctl.content,ctl.config_path,setup_error,sizeof setup_error);
+ if(!saved)fprintf(stderr,"Fixture write failed at %s (%s)\n",ctl.config_path,setup_error);
+ CHECK(saved);
  SofUiHost host={.dispatch=dispatch,.status=status_text,.window_id="resident_controls.test",.close_key=VK_F8,.player_closed=player_closed_menu};ctl.ui_ready=sof_ui_init(&mock.api,&host);CHECK(ctl.ui_ready);
  ctl.guests.all=true;ctl.guest_list_valid=true;
  mock.aim_center=(SofPoint){3,0,0};
@@ -336,7 +339,47 @@ static void test_keys_capture_and_reload(void){
  *disk=*before;disk->schedule_enabled=true;CHECK(sof_content_save(disk,ctl.config_path,error,sizeof error));reload_config();CHECK(!ctl.routines);CHECK(!ctl.content.schedule_enabled);CHECK(sof_pool_find(&mock.pool,NPC_A)->status==SOF_STATUS_HOLDING);
  free(disk);free(before);
 }
+static void test_preset_switch(void){
+ reset();
+ SofScene swap=make_scene("preset-2",NPC_A,CHAIR_B);
+ SofScene other=make_scene("preset-1",NPC_B,CHAIR_A);
+ swap.assignments[1]=other.assignments[0];swap.assignment_count=2;
+ held(NPC_A,CHAIR_A,31);held(NPC_B,CHAIR_B,32);clear_call_counts();
+ CHECK(recall_scene(WORLD,&swap,0,0)&&ctl.recall.active);
+ CHECK(mock.release_calls==2&&!mock.seat_calls&&!mock.departure_calls);
+ mock.now+=300;recall_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(ctl.recall.active&&mock.release_calls==2&&!mock.seat_calls);
+ finish_release(NPC_A);finish_release(NPC_B);
+ mock.now+=300;recall_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(!ctl.recall.active&&mock.seat_calls==2);
+ CHECK(sof_pool_find(&mock.pool,NPC_A)->request.chair==CHAIR_B);
+ CHECK(sof_pool_find(&mock.pool,NPC_B)->request.chair==CHAIR_A);
+
+ /* A skipped participant must not lose a seat to a dependent row. */
+ reset();held(NPC_A,CHAIR_A,31);held(NPC_B,CHAIR_B,32);clear_call_counts();
+ SofScene unavailable=swap;
+ unavailable.assignments[1].target.position[0]=2000;
+ CHECK(!recall_scene(WORLD,&unavailable,0,0));
+ CHECK(!mock.release_calls&&!mock.departure_calls&&!mock.seat_calls);
+ swap.assignment_count=1;
+ CHECK(!recall_scene(WORLD,&swap,0,0));
+ CHECK(!mock.release_calls&&!mock.departure_calls&&!mock.seat_calls);
+ /* A stale second lease cannot cost either resident their current seat. */
+ reset();held(NPC_A,CHAIR_A,31);held(NPC_B,CHAIR_C,32);clear_call_counts();
+ set_owner(CHAIR_B,ENTITY_B);CHECK(!recall_scene(WORLD,&swap,0,0));
+ CHECK(!mock.release_calls&&!mock.departure_calls&&!mock.seat_calls);
+ set_owner(CHAIR_B,ENTITY_A);CHECK(!recall_scene(WORLD,&swap,0,0));
+ CHECK(!mock.release_calls&&!mock.departure_calls&&!mock.seat_calls);
+ reset();held(NPC_A,CHAIR_A,31);clear_call_counts();
+ CHECK(recall_scene(WORLD,&swap,0,0)&&mock.release_calls==1);
+ finish_release(NPC_A);
+ held(NPC_A,CHAIR_C,99);clear_call_counts();
+ mock.now+=300;recall_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(!ctl.recall.active&&!mock.seat_calls&&!mock.release_calls);
+ CHECK(sof_pool_find(&mock.pool,NPC_A)->request.chair==CHAIR_C);
+}
 static void test_numbered_presets(void){
+ test_preset_switch();
  reset();
  SofScene quick=make_scene("quick",NPC_B,CHAIR_B),legacy=make_scene("manual",NPC_A,CHAIR_C);
  add_scene(&quick);add_scene(&legacy);

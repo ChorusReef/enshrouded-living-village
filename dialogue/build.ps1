@@ -19,6 +19,6 @@ try {
     & $Compiler cc -std=c11 -Wall -Wextra -Werror -O1 -s -shared runtime.c packs.c playback.c load.c -o $dll
     if($LASTEXITCODE -ne 0){throw 'Dialogue runtime build failed'}
     foreach($row in $sourceBefore){if((Get-FileHash -LiteralPath $row.path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $row.sha256){throw ('Source changed during checks: '+$row.path)}}
-    $checkedBuild=[ordered]@{version='0.3.0';recordedUtc=[DateTime]::UtcNow.ToString('o');sourceTestsPassed=$true;sourceFiles=$sourceBefore;dllSHA256=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant();installed=$false;published=$false}
+    $checkedBuild=[ordered]@{version='0.3.1';recordedUtc=[DateTime]::UtcNow.ToString('o');sourceTestsPassed=$true;sourceFiles=$sourceBefore;dllSHA256=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant();installed=$false;published=$false}
     [IO.File]::WriteAllText((Join-Path $build 'source-verification.json'),($checkedBuild|ConvertTo-Json -Depth 5)+[Environment]::NewLine)
 } finally { Pop-Location }

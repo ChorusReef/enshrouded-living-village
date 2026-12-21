@@ -73,11 +73,82 @@ static int find(const char *key) {
     for (i = 0; i < count; ++i) if (!strcmp(rows[i].key, key)) return (int)i;
     return -1;
 }
+static void confirmation_key(char key[49]) {
+    for (uint32_t i = 0; i < count; ++i) {
+        if (strncmp(keys[i], "scene.confirm.", 14)) continue;
+        snprintf(key, 49, "%s", keys[i]);
+        return;
+    }
+    assert(0 && "Missing confirmation button");
+}
 static void click(const char *key) {
     EmfUiEvent event;
     memset(&event, 0, sizeof(event)); event.size = sizeof(event);
     event.kind = EMF_UI_CLICK; event.key = key;
     callback(world, &event, callback_user);
+}
+
+static int wardrobe_button(void) {
+    int button = -1;
+    for (uint32_t i = 0; i < count; ++i) if (!strncmp(keys[i], "wardrobe.", 9)) {
+        assert(button == -1 && rows[i].type == EMF_UI_BUTTON);
+        button = (int)i;
+    }
+    return button;
+}
+
+static void test_wardrobe(void) {
+    const uint32_t hannah = 3865858997u, hugo = 210448717u;
+    const SofUiResident roster[] = {{hannah,"Hannah Reed","Free",false},{hugo,"Hugo Vanderhall","Free",false}};
+    char status_line[] = "Hannah wears her own outfit.";
+    SofUiSummary s = {.session=500, .controls_enabled=true, .residents=roster, .resident_count=2,
+                      .wardrobe_status=status_line};
+    sof_ui_update(world,hannah,&s);
+    assert(sof_ui_toggle(world) && wardrobe_button()<0 && !contains_text("Hannah wears"));
+    s.wardrobe_supported=true;
+    sof_ui_update(world,hannah,&s);
+    int button=wardrobe_button();
+    assert(button>=0 && !strncmp(keys[button],"wardrobe.link.",14));
+    assert(contains_text("Appearance only.") && contains_text("Items stay on the armour mannequin."));
+    assert(contains_text("3 m of a single dressed mannequin") && contains_text("Wear nearby mannequin's outfit"));
+    char wear[49], clear[49];
+    strcpy(wear,keys[button]);
+    status_line[0]='X'; click("view.residents");
+    assert(contains_text("Hannah wears her own outfit.")); /* host strings are borrowed */
+    int n=dispatches;
+    click("npc.210448717");
+    assert(dispatches==n+1 && last.action==SOF_UI_SELECT && last.npc_id==hugo);
+    assert(wardrobe_button()<0 && !contains_text("Hannah wears"));
+    click(wear); s.wardrobe_status=NULL; sof_ui_update(world,hugo,&s); click(wear);
+    assert(dispatches==n+1 && wardrobe_button()>=0);
+    sof_ui_update(world,hannah,&s); click(wear); assert(dispatches==n+1);
+    strcpy(wear,keys[wardrobe_button()]);
+    sof_ui_update(world,hannah,&s); click(wear); click(wear);
+    assert(dispatches==n+2 && last.action==SOF_UI_WARDROBE_LINK && last.npc_id==hannah);
+    s.wardrobe_linked=true; s.wardrobe_status="Hannah wears the mannequin outfit.";
+    sof_ui_update(world,hannah,&s);
+    button=wardrobe_button(); assert(button>=0 && !strncmp(keys[button],"wardrobe.clear.",15));
+    assert(contains_text("Restore normal outfit") && !contains_text("Wear nearby") && !contains_text("3 m of"));
+    strcpy(clear,keys[button]); click(wear);
+    assert(dispatches==n+2);
+    s.controls_enabled=false; sof_ui_update(world,hannah,&s);
+    assert(rows[wardrobe_button()].flags & EMF_UI_DISABLED); click(keys[wardrobe_button()]);
+    s.controls_enabled=true; s.wardrobe_busy=true; sof_ui_update(world,hannah,&s);
+    assert(rows[wardrobe_button()].flags & EMF_UI_DISABLED); click(keys[wardrobe_button()]);
+    s.wardrobe_busy=false; sof_ui_update(world,hannah,&s); click(clear);
+    assert(dispatches==n+2);
+    strcpy(clear,keys[wardrobe_button()]);
+    sof_ui_close(); assert(sof_ui_toggle(world)); click(clear); assert(dispatches==n+2);
+    strcpy(clear,keys[wardrobe_button()]);
+    ++s.session; sof_ui_update(world,hannah,&s);
+    assert(!sof_ui_is_open() && sof_ui_toggle(world)); click(clear); assert(dispatches==n+2);
+    strcpy(clear,keys[wardrobe_button()]); click(clear); click(clear);
+    assert(dispatches==n+3 && last.action==SOF_UI_WARDROBE_CLEAR && last.npc_id==hannah);
+    sof_ui_update(world,0,&s); assert(wardrobe_button()<0);
+    sof_ui_update(world,123,&s); assert(wardrobe_button()<0);
+    s.wardrobe_supported=false; sof_ui_update(world,hannah,&s);
+    assert(wardrobe_button()<0 && !contains_text("mannequin"));
+    sof_ui_close();
 }
 
 int main(void) {
@@ -115,7 +186,8 @@ int main(void) {
     assert(find("gather") == -1 && find("follow") == -1); /* research-only features hidden */
     assert(find("seat") >= 0 && !(rows[find("seat")].flags & EMF_UI_DISABLED));
     assert(find("npc.9") == -1 && find("dialogue.say") == -1 && count <= 30);
-    assert(rows[0].type == EMF_UI_HEADING && contains_text("Chair Controls  /  On"));
+    assert(rows[0].type == EMF_UI_HEADING && contains_text("Chair controls are active"));
+    assert(contains_text("Chair search range  /  25 m from you"));
     assert(find("scene.recall") >= 0 && find("release.all") >= 0);
     assert(!contains_text("chair assignments") && !contains_text("1 unsuccessful"));
     assert(find("recall.range.10") >= 0 && (rows[find("recall.range.25")].flags & EMF_UI_SELECTED));
@@ -129,20 +201,25 @@ int main(void) {
     click("seat"); assert(last.action == SOF_UI_SEAT_AT_TARGET && last.npc_id == 9);
     click("release"); assert(last.action == SOF_UI_RELEASE && last.npc_id == 9);
     click("release.all"); assert(last.action == SOF_UI_RELEASE_ALL);
-    click("@workday"); click("scene.capture");
+    char confirm[49], old_confirm[49];
+    n=dispatches; click("@workday"); click("scene.capture");
+    assert(dispatches == n && contains_text("Replace Workday") && find("scene.cancel") >= 0);
+    confirmation_key(confirm); click(confirm);
     assert(!contains_text("1 unsuccessful")); /* feedback is for the arrangement recalled */
     assert(last.action == SOF_UI_SCENE_CAPTURE && !strcmp(last.key, "workday"));
-    assert(contains_text("Save current seating"));
+    assert(contains_text("Replace seating"));
     click("scene.save_seat");
     assert(last.action == SOF_UI_SCENE_SAVE_SEAT && last.npc_id == 9 && !strcmp(last.key, "workday"));
     click("scene.recall"); assert(last.action == SOF_UI_SCENE_RECALL && !strcmp(last.key, "workday"));
     n=dispatches;click("view.details");assert(dispatches == n && find("dialogue.say") >= 0);
     click("dialogue.say"); assert(last.action == SOF_UI_DIALOGUE_TRIGGER && !strcmp(last.key, "idle"));
     click("dialogue.reload"); assert(last.action == SOF_UI_DIALOGUE_RELOAD);
+    assert(contains_text("Daily seating is off") && contains_text("Use saved schedule"));
     click("schedule.toggle"); assert(last.action == SOF_UI_SET_SCHEDULES && last.enabled);
     click("schedule.toggle"); assert(last.enabled); /* queued request cannot fake applied state */
     summary.schedules_enabled = true;
     sof_ui_update(world, 9, &summary); click("schedule.toggle"); assert(!last.enabled);
+    assert(contains_text("Daily seating is active") && contains_text("Stop using schedule"));
     /* Reordered scene rows retain their semantic IDs, not their old indexes. */
     scenes[0].id = "workday"; scenes[1].id = "banquet";
     sof_ui_update(world, 9, &summary); click("@banquet"); click("scene.recall");
@@ -232,7 +309,7 @@ int main(void) {
     assert(contains_text("Valory is playing Lute tune 09")&&contains_text("Selected: Lute tune 01"));
     click("music.repeat");assert(last.action==SOF_UI_MUSIC_REPEAT&&last.enabled);
     summary.repeat_song=true;sof_ui_update(world,7,&summary);
-    assert(contains_text("Repeat: On"));
+    assert(contains_text("Song repeats.") && contains_text("Play once"));
     click("music.repeat");assert(last.action==SOF_UI_MUSIC_REPEAT&&!last.enabled);
     click("music.stop");assert(last.action==SOF_UI_MUSIC_STOP);
     summary.songs=songs+1;summary.song_count=1;sof_ui_update(world,7,&summary);
@@ -242,7 +319,8 @@ int main(void) {
     click("music.stop");assert(dispatches==n+1&&last.action==SOF_UI_MUSIC_STOP);
     summary.songs=songs;summary.song_count=2;sof_ui_update(world,7,&summary);
     summary.controls_enabled=false;summary.armed=false;sof_ui_update(world,7,&summary);
-    assert(contains_text("Chair Controls  /  Off"));n=dispatches;click("music.play");assert(dispatches==n);
+    assert(contains_text("Chair controls are off") && contains_text("Turn on chair controls"));
+    n=dispatches;click("music.play");assert(dispatches==n);
     click("music.stop");assert(dispatches==n+1&&last.action==SOF_UI_MUSIC_STOP); /* emergency stop stays usable */
     summary.capabilities&=~SOF_UI_CAP_MUSIC;sof_ui_update(world,7,&summary);n=dispatches;
     assert(find("music.play")==-1&&find("music.stop")==-1);click("music.play");click("music.stop");click("song.lute-01");assert(dispatches==n);
@@ -268,9 +346,10 @@ int main(void) {
     sof_ui_update(world,7,&summary);
     assert(!contains_text(summary.visit_recovery));
     click("view.details"); assert(contains_text(summary.visit_recovery));
+    assert(contains_text("Guests follow normal bedtimes.") && contains_text("Let invited guests stay up"));
     click("scene.bedtimes");assert(last.action==SOF_UI_GATHERING_BEDTIME&&last.enabled);
     summary.ignore_bedtimes=true;sof_ui_update(world,7,&summary);
-    assert(contains_text("Bedtime: Keep seats"));
+    assert(contains_text("Invited guests can stay up.") && contains_text("Use normal bedtimes"));
     click("scene.bedtimes");assert(last.action==SOF_UI_GATHERING_BEDTIME&&!last.enabled);
     summary.visit_recovery=NULL;
     sof_ui_update(world,7,&summary);
@@ -307,9 +386,10 @@ int main(void) {
     sof_ui_update(world,7,&summary);
     assert(sof_ui_toggle(world));
     for (unsigned i = 0; i < SOF_UI_PRESET_COUNT; ++i) {
-        char key[24], number[24];
+        char key[24], number[40];
         snprintf(key,sizeof key,"@preset-%u",i + 1);
-        snprintf(number,sizeof number,"Preset %u",i + 1);
+        snprintf(number,sizeof number,"Preset %u (Empty)",i + 1);
+        assert(find(key) >= 0 && rows[find(key)].type == EMF_UI_ROW);
         assert(find(key) >= 0 && !strcmp(texts[find(key)],number));
     }
     assert(find("release.all") < find("@preset-1") && find("@auto-banquet") == -1);
@@ -323,7 +403,35 @@ int main(void) {
     presets[9].name = "Council";
     presets[9].assignment_count = 2;
     sof_ui_update(world,7,&summary);
-    assert(contains_text("Council") && contains_text("Load Preset 10"));
+    assert(!strcmp(texts[find("@preset-10")],"Preset 10 - Council (2 seats)"));
+    assert(contains_text("Load preset 10") && contains_text("Preview seating for preset 10"));
+    assert(contains_text("Choose guests (2)") && contains_text("F9 seats and saves"));
+    /* Replace must name this layout and survive only unchanged snapshots. */
+    n=dispatches;
+    click("scene.capture"); confirmation_key(old_confirm);
+    click("scene.capture"); click("scene.cancel"); click(old_confirm);
+    assert(dispatches == n && find("scene.cancel") == -1);
+    click("scene.capture"); confirmation_key(confirm);
+    click(old_confirm); assert(dispatches == n && find("scene.cancel") >= 0);
+    sof_ui_update(world,7,&summary); click(confirm); click(confirm);
+    assert(dispatches == n+1 && last.action == SOF_UI_SCENE_CAPTURE && !strcmp(last.key,"preset-10"));
+    n=dispatches;
+    click("scene.capture"); confirmation_key(confirm); click("@preset-2"); click(confirm);
+    assert(dispatches == n && find("scene.cancel") == -1);
+    click("@preset-10"); click("scene.capture"); confirmation_key(confirm);
+    presets[9].assignment_count = 1;
+    sof_ui_update(world,7,&summary); click(confirm);
+    assert(dispatches == n && contains_text("Council (1 seat)") && find("scene.cancel") == -1);
+    click("scene.capture"); confirmation_key(confirm); presets[9].name = "Market";
+    sof_ui_update(world,7,&summary); click(confirm);
+    assert(dispatches == n && find("scene.cancel") == -1);
+    click("scene.capture"); confirmation_key(confirm); sof_ui_close();
+    assert(sof_ui_toggle(world)); click(confirm);
+    assert(dispatches == n && find("scene.cancel") == -1);
+    click("scene.capture"); confirmation_key(confirm);
+    ++summary.session; sof_ui_update(world,7,&summary); assert(!sof_ui_is_open());
+    assert(sof_ui_toggle(world)); click("@preset-10"); click(confirm);
+    assert(dispatches == n && find("scene.cancel") == -1);
     click("scene.recall");
     assert(last.action == SOF_UI_SCENE_RECALL && !strcmp(last.key,"preset-10"));
     summary.recall_key = "preset-10";
@@ -347,6 +455,33 @@ int main(void) {
         assert(sof_ui_toggle(world) && sof_ui_is_open());
         assert(sof_ui_toggle(world) && !sof_ui_is_open());
     }
+    /* Maximum roster and legacy scene lists must leave room for every
+     * numbered layout, confirmation, detailed controls and the close button. */
+    SofUiResident full_roster[SOF_UI_MAX_RESIDENTS];
+    SofUiGuest full_guests[SOF_UI_MAX_RESIDENTS];
+    SofUiScene legacy[SOF_UI_MAX_SCENES];
+    char legacy_ids[SOF_UI_MAX_SCENES][24];
+    for (unsigned i=0; i<SOF_UI_MAX_RESIDENTS; ++i) {
+        full_roster[i]=(SofUiResident){i+1,"Resident","Free",false};
+        full_guests[i]=(SofUiGuest){i+1,"Resident",true,true};
+    }
+    for (unsigned i=0; i<SOF_UI_MAX_SCENES; ++i) {
+        snprintf(legacy_ids[i],sizeof legacy_ids[i],"legacy-%u",i+1);
+        legacy[i]=(SofUiScene){legacy_ids[i],"Earlier gathering",1};
+    }
+    summary.residents=full_roster; summary.resident_count=SOF_UI_MAX_RESIDENTS;
+    summary.guests=full_guests; summary.guest_count=SOF_UI_MAX_RESIDENTS;
+    summary.scenes=legacy; summary.scene_count=SOF_UI_MAX_SCENES;
+    summary.capabilities|=SOF_UI_CAP_MUSIC|SOF_UI_CAP_DIALOGUE;
+    ++summary.session; sof_ui_update(world,7,&summary);
+    assert(sof_ui_toggle(world));
+    click("view.details"); click("view.legacy"); click("music.choose"); click("view.guests");
+    assert(find("guest.64")>=0 && find("@legacy-24")>=0 && find("@preset-10")>=0);
+    click("view.residents"); click("@preset-10"); click("scene.capture");
+    assert(find("npc.64")>=0 && find("guest.64")==-1 && find("scene.cancel")>=0);
+    assert(find("close")==(int)count-1 && count<256);
+    sof_ui_close();
+    test_wardrobe();
     /* Older API tables must be refused before a later field is dereferenced. */
     api.size = (uint32_t)offsetof(EmfApi, window_open);
     assert(!sof_ui_init(&api, &host));
