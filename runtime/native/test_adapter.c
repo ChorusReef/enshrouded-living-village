@@ -45,7 +45,7 @@ static void fake_reply(const char*fmt,...){va_list ap;va_start(ap,fmt);vsnprintf
 void sof_native_external_tick(EmfWorld*w){(void)w;extern_ticks++;if(injected_fault==4)RaiseException(0xe1234567,0,0,NULL);}
 bool sof_native_external_text_entry(void){return false;}
 bool sof_native_external_request_seat(EmfWorld*w,uint32_t npc,uint32_t chair){seat_bridge_calls++;seat_bridge_world=w;seat_bridge_npc=npc;seat_bridge_chair=chair;return seat_bridge_accept;}
-void sof_native_external_fault(uint32_t code,const char *stage){extern_faults++;fault_code_seen=code;snprintf(fault_stage_seen,sizeof fault_stage_seen,"%s",stage);}
+void sof_native_external_fault(EmfWorld*w,uint32_t code,const char *stage){(void)w;extern_faults++;fault_code_seen=code;snprintf(fault_stage_seen,sizeof fault_stage_seen,"%s",stage);}
 void sof_native_external_load(void){assert(TryAcquireSRWLockExclusive(&lock));ReleaseSRWLockExclusive(&lock);}
 static uint8_t fake_kind(EmfWorld*w){(void)w;return fake_world_kind;}
 static void* fake_clock(EmfWorld*w,const char *name){(void)w;(void)name;if(injected_fault==1)RaiseException(0xe1234567,0,0,NULL);static uint8_t clock[0x50];int64_t noon=43200000000000LL;memcpy(clock+0x48,&noon,8);return clock;}
@@ -823,7 +823,8 @@ static void test_aim_floor(void){
 static void test_engine_profiles(void){
  EmfGameBuild b={.size=sizeof b,.known=1,.number=1317040,.sha256=SOF_1317040_SHA256};
  assert(!sof_engine_profile(NULL));
- assert(sof_engine_profile(&b)==&sof_1317040);
+ engine=sof_engine_profile(&b);
+ assert(engine==&sof_1317040&&festival_worker_profile());
  b.number=1326332;assert(!sof_engine_profile(&b));
  memcpy(b.sha256,SOF_1326332_SHA256,sizeof b.sha256);
  assert(sof_engine_profile(&b)==&sof_1326332);
@@ -831,9 +832,26 @@ static void test_engine_profiles(void){
  b.server=1;assert(!sof_engine_profile(&b));b.server=0;
  b.known=0;assert(!sof_engine_profile(&b));b.known=1;
  b.number=1317040;assert(!sof_engine_profile(&b));
- b.number=1326332;engine=sof_engine_profile(&b);
- assert(engine==&sof_1326332&&engine->player_input_size==sizeof player_input);
+ b.number=1326332;
+ engine=NULL;assert(!festival_worker_profile());
+ engine=sof_engine_profile(&b);
+ assert(engine==&sof_1326332&&engine->player_input_size==sizeof player_input&&festival_worker_profile());
  puts("Exact client profiles passed for 1317040 and 1326332. Rejected mismatched, unknown and dedicated builds.");
+}
+static void test_festival_invalidation(void){
+ const SofFestivalMark mark={.npc=3865858997u,.actor=1101,.session=7,.point={100,42,500}};
+ for(unsigned mode=0;mode<3;mode++){
+  setup();
+  sof_native_festival_mark(&mark);assert(festival_marks==1);
+  sof_native_festival_mark(&mark);assert(festival_marks==1);
+  audience_request=(SofAudienceReaction){.actor=mark.actor,.npc=mark.npc,.session=mark.session};
+  if(mode==0)sof_native_arm(false);
+  else if(mode==1)sof_native_authorize(7,8,false);
+  else loaded(8,NULL);
+  assert(!festival_marks&&!audience_request.actor&&!pool.armed);
+  sof_native_festival_mark(&mark);assert(!festival_marks);
+ }
+ puts("Festival marks and queued reactions cleared on disarm, lost authorization and load.");
 }
 int main(void){
  test_engine_profiles();
@@ -927,6 +945,7 @@ int main(void){
  test_alignment_trial();
 
  test_release_observation();test_worker_observation();test_worker_window();test_availability_at_attempt();test_scoped_distance();test_own_reservation_inspection();test_manual_seat_bridge();test_native_handoffs();test_captured_native_lease();test_idle_roster_scans();test_tick_fault_cleanup();test_portable_authorization();test_readonly_handoff_inspection();test_readonly_home_inspection();test_tracked_home_preservation();test_guest_relocation();test_aim_floor();loaded(8,0);assert(!pool.armed&&!pool.session&&!staff_npc_id&&!authorized);
+ test_festival_invalidation();
  puts("Adapter checks passed: owned actors, nested/parallel workers, release/bedtime, foreign leases, configured Local9, unbound/Steam refusal; injected tick/handoff/summon faults unlock, disarm and recover only after reload. No game process used.");return 0;
 }
 

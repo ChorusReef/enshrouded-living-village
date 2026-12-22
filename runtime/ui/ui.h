@@ -34,7 +34,8 @@ enum SofUiCapability {
     SOF_UI_CAP_ARM       = 1u << 7,
     SOF_UI_CAP_MUSIC     = 1u << 8,
     SOF_UI_CAP_VISITS    = 1u << 9,
-    SOF_UI_CAP_AUTO_SEAT = 1u << 10
+    SOF_UI_CAP_AUTO_SEAT = 1u << 10,
+    SOF_UI_CAP_PARTY     = 1u << 11
 };
 
 typedef enum SofUiAction {
@@ -62,6 +63,13 @@ typedef enum SofUiAction {
     SOF_UI_MUSIC_STOP,
     SOF_UI_MUSIC_REPEAT,
     SOF_UI_GATHERING_BEDTIME,
+    SOF_UI_PARTY_START,
+    SOF_UI_BANQUET,
+    SOF_UI_PARTY_END,
+    SOF_UI_PARTY_FIREWORKS,
+    SOF_UI_INVITE_BAND,
+    SOF_UI_CHAIR_SOLO,
+    SOF_UI_FESTIVAL_SHOW,
     SOF_UI_WARDROBE_LINK,
     SOF_UI_WARDROBE_CLEAR
 } SofUiAction;
@@ -72,6 +80,7 @@ typedef struct SofUiRequest {
     const char *key;       /* scene/song ID or dialogue category; valid in dispatch */
     bool enabled;         /* requested value for SET_SCHEDULES / SET_ARMED */
     unsigned recall_metres;
+    uint32_t chair_entity;
     const char *name;      /* new preset name; valid in dispatch */
 } SofUiRequest;
 
@@ -114,6 +123,7 @@ typedef struct SofUiGuest {
 } SofUiGuest;
 
 typedef struct SofUiSummary {
+    bool band_only,festival_show;
     uint64_t session;      /* change on EVERY world/session transition */
     const char *world_label;
     const char *status;
@@ -131,6 +141,9 @@ typedef struct SofUiSummary {
     bool armed;           /* authoritative applied state, never guessed by UI */
     const char *music_artist;
     bool music_ready, music_playing, repeat_song, ignore_bedtimes;
+    bool party_active, fireworks_available;
+    uint32_t musician_chair;
+    const char *party_status;
     const SofUiSong *songs;
     size_t song_count;
     const char *music_default_id, *music_now_playing;
@@ -140,6 +153,7 @@ typedef struct SofUiSummary {
     size_t guest_count;
     bool guest_list_valid;
     const char *visit_recovery;
+    /* Host checked this selected resident against the supported roster. */
     bool wardrobe_supported, wardrobe_linked, wardrobe_busy;
     const char *wardrobe_status;
 } SofUiSummary;
@@ -150,6 +164,7 @@ typedef struct SofUiSummary {
  * optionally a shortcut) in the root module and call toggle from that callback. */
 bool sof_ui_init(const EmfApi *api, const SofUiHost *host);
 bool sof_ui_toggle(EmfWorld *world);
+bool sof_ui_open_chair(EmfWorld *world, uint32_t chair);
 typedef struct SofUiHint {
     bool visible, enabled, warning;
     const char *resident_name;

@@ -1,0 +1,63 @@
+{
+  "id": "band_reference",
+  "name": "Living Village - Festival Lights",
+  "version": "1.1.0",
+  "side": "client",
+  "emf": 49,
+  "enabled": true,
+  "depends": {
+    "lua": ">=1.43"
+  },
+  "settings": [
+    {
+      "key": "festival_fireworks",
+      "type": "bool",
+      "default": true,
+      "live": true,
+      "label": "Fireworks",
+      "group": "Festival"
+    },
+    {
+      "key": "festival_lightweight",
+      "type": "bool",
+      "default": false,
+      "live": true,
+      "label": "Limit the show to 36 wisps",
+      "help": "Fewer aerial accents and lights, starting at the next concert.",
+      "group": "Festival"
+    },
+    {
+      "key": "festival_score_version",
+      "type": "int",
+      "default": 2,
+      "min": 2,
+      "max": 2,
+      "label": "Festival protocol",
+      "help": "Used by the staff controller to synchronize the show.",
+      "group": "Controller data"
+    },
+    {
+      "key": "festival_borrowed_stars",
+      "type": "int",
+      "default": 1,
+      "min": 1,
+      "max": 1,
+      "live": true,
+      "label": "The Borrowed Stars",
+      "help": "Confirms support for the additional five music parts.",
+      "group": "Controller data"
+    },
+    {
+      "key": "festival_cue",
+      "type": "text",
+      "default": "",
+      "maxLength": 64,
+      "live": true,
+      "label": "Festival timing (automatic)",
+      "group": "Controller data",
+      "help": "Sent by the staff controller. Leave this value unchanged."
+    }
+  ],
+  "main": "main.lua",
+  "description": "Chester's wisps and Mei-Yin's fireworks follow the Musician's Chair."
+}

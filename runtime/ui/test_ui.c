@@ -30,7 +30,7 @@ static bool record(const EmfWindowDef *def) {
     assert(def->widget_size == sizeof(EmfUiWidget));
     assert(def->count <= 256);
     assert(def->world_kind == EMF_WORLD_SERVER);
-    assert(def->place == EMF_UI_PLACE_CENTRE && def->width == 46.0f && !strcmp(def->title, "Resident Controls"));
+    assert(def->place == EMF_UI_PLACE_CENTRE && def->width == 46.0f && (!strcmp(def->title, "Resident Controls") || !strcmp(def->title, "Musician's Chair")));
     count = def->count;
     window_flags = def->flags;
     for (i = 0; i < count; ++i) {
@@ -133,7 +133,11 @@ static void test_wardrobe(void) {
     assert(dispatches==n+2);
     s.controls_enabled=false; sof_ui_update(world,hannah,&s);
     assert(rows[wardrobe_button()].flags & EMF_UI_DISABLED); click(keys[wardrobe_button()]);
-    s.controls_enabled=true; s.wardrobe_busy=true; sof_ui_update(world,hannah,&s);
+    s.controls_enabled=true; s.party_active=true; sof_ui_update(world,hannah,&s);
+    assert(rows[wardrobe_button()].flags & EMF_UI_DISABLED); click(keys[wardrobe_button()]);
+    s.party_active=false; s.festival_show=true; sof_ui_update(world,hannah,&s);
+    assert(rows[wardrobe_button()].flags & EMF_UI_DISABLED); click(keys[wardrobe_button()]);
+    s.festival_show=false; s.wardrobe_busy=true; sof_ui_update(world,hannah,&s);
     assert(rows[wardrobe_button()].flags & EMF_UI_DISABLED); click(keys[wardrobe_button()]);
     s.wardrobe_busy=false; sof_ui_update(world,hannah,&s); click(clear);
     assert(dispatches==n+2);
@@ -346,10 +350,62 @@ int main(void) {
     sof_ui_update(world,7,&summary);
     assert(!contains_text(summary.visit_recovery));
     click("view.details"); assert(contains_text(summary.visit_recovery));
-    assert(contains_text("Guests follow normal bedtimes.") && contains_text("Let invited guests stay up"));
+    assert(contains_text("Guests follow normal bedtimes.")&&contains_text("Let invited guests stay up"));
     click("scene.bedtimes");assert(last.action==SOF_UI_GATHERING_BEDTIME&&last.enabled);
     summary.ignore_bedtimes=true;sof_ui_update(world,7,&summary);
+    assert(contains_text("Invited guests can stay up.")&&contains_text("Use normal bedtimes"));
+    summary.capabilities|=SOF_UI_CAP_PARTY;sof_ui_update(world,7,&summary);
+    assert(contains_text("No Musician's Chair Detected"));
+    assert(find("band.open")<0 && find("music.play")<0 && find("chair.open")<0);
+    summary.musician_chair=83;sof_ui_update(world,7,&summary);
+    assert(find("chair.open")>=0);click("chair.open");assert(find("party.start")<0);
+    summary.controls_enabled=false;summary.armed=false;summary.arm_available=true;
+    summary.capabilities|=SOF_UI_CAP_MUSIC;summary.songs=songs;summary.song_count=2;
+    sof_ui_update(world,7,&summary);click("chair.solo");
+    assert(last.action==SOF_UI_CHAIR_SOLO&&last.chair_entity==83);
+    summary.controls_enabled=true;summary.armed=true;sof_ui_update(world,7,&summary);
+    /* The five fixed parts and Festival share this panel. The old mutable
+     * instrument picker is gone. An active or closing show cannot restart. */
+    click("band.open");
+    assert(contains_text("Lute - Valory") && contains_text("Flute - Hannah Reed"));
+    assert(contains_text("Handpan - Hugo Vanderhall") && contains_text("Hand drum - Marianne Reed"));
+    assert(contains_text("Harp - Lady Leclair") && find("band.slot.2")<0);
+    n=dispatches;click("chair.festival");assert(dispatches==n); /* just two songs */
+    SofUiSong concert[16];
+    char ids[15][16];
+    for (unsigned i=0;i<15;i++) {
+        snprintf(ids[i], sizeof ids[i], "lute-%02u", i+1);
+        concert[i]=(SofUiSong){ids[i],i==14?"The Crown":"Lute",29235};
+    }
+    summary.songs=concert;summary.song_count=14;sof_ui_update(world,7,&summary);
+    assert(contains_text("Prepare the Festival music first"));
+    click("chair.festival");assert(dispatches==n);
+    summary.song_count=15;sof_ui_update(world,7,&summary);
+    assert(!contains_text("Prepare the Festival music first"));
+    click("chair.festival");
+    assert(dispatches==n+1 && last.action==SOF_UI_FESTIVAL_SHOW && last.chair_entity==83);
+    concert[15]=(SofUiSong){"lute-16","The Borrowed Stars",60000};
+    summary.song_count=16;sof_ui_update(world,7,&summary);
+    click("chair.festival");
+    assert(dispatches==n+2 && last.action==SOF_UI_FESTIVAL_SHOW && last.chair_entity==83);
+    summary.festival_show=summary.party_active=summary.band_only=true;
+    summary.party_status="Audience 8 invited, 3 seated, 2 socializing. Song cheers 1.";
+    sof_ui_update(world,7,&summary);
+    assert(contains_text("Song cheers 1.") && contains_text("return after the show"));
     assert(contains_text("Invited guests can stay up.") && contains_text("Use normal bedtimes"));
+    click("scene.bedtimes");assert(last.action==SOF_UI_GATHERING_BEDTIME&&!last.enabled);
+    n=dispatches;click("chair.festival");click("chair.band");assert(dispatches==n);
+    summary.party_status="Final applause. Song cheers 15 of 15.";
+    sof_ui_update(world,7,&summary);
+    assert(contains_text("Final applause."));
+    click("chair.festival");assert(dispatches==n);
+    assert(contains_text("End Festival"));
+    click("party.end");assert(dispatches==n+1 && last.action==SOF_UI_PARTY_END);
+    summary.party_status=NULL;summary.festival_show=summary.party_active=summary.band_only=false;
+    summary.songs=songs;summary.song_count=2;
+    summary.musician_chair=0;sof_ui_update(world,7,&summary);
+    assert(find("band.open")<0 && find("music.play")>=0 && contains_text("No Musician's Chair Detected"));
+    summary.capabilities &= ~SOF_UI_CAP_PARTY;sof_ui_update(world,7,&summary);
     click("scene.bedtimes");assert(last.action==SOF_UI_GATHERING_BEDTIME&&!last.enabled);
     summary.visit_recovery=NULL;
     sof_ui_update(world,7,&summary);
@@ -432,6 +488,17 @@ int main(void) {
     ++summary.session; sof_ui_update(world,7,&summary); assert(!sof_ui_is_open());
     assert(sof_ui_toggle(world)); click("@preset-10"); click(confirm);
     assert(dispatches == n && find("scene.cancel") == -1);
+    /* A running Festival may have temporary chairs. No capture, switch or preview. */
+    click("scene.capture"); confirmation_key(confirm);
+    summary.capabilities |= SOF_UI_CAP_PARTY;
+    summary.festival_show = summary.party_active = summary.band_only = true;
+    sof_ui_update(world,7,&summary); click(confirm);
+    assert(contains_text("return after the show") && find("scene.cancel") == -1);
+    click("scene.capture"); click("scene.save_seat"); click("scene.recall"); click("scene.auto_update");
+    assert(sof_ui_is_open() && dispatches == n && (rows[find("scene.capture")].flags & EMF_UI_DISABLED));
+    summary.festival_show = summary.party_active = summary.band_only = false;
+    summary.capabilities &= ~SOF_UI_CAP_PARTY;
+    sof_ui_update(world,7,&summary); click(confirm); assert(dispatches == n);
     click("scene.recall");
     assert(last.action == SOF_UI_SCENE_RECALL && !strcmp(last.key,"preset-10"));
     summary.recall_key = "preset-10";

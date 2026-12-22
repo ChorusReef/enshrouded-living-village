@@ -22,7 +22,11 @@ typedef struct SceneCopy {
 typedef struct SongCopy {char id[16],name[80];unsigned duration_ms;} SongCopy;
 typedef struct GuestCopy {uint32_t id;char name[80];bool included,loaded;} GuestCopy;
 
+#include "../band.h"
 typedef struct UiState {
+    bool band_only,festival_show;
+    uint32_t musician_chair, chair_page;
+    bool show_band;
     const EmfApi *api;
     SofUiHost host;
     char id[49], world_label[128], status[257], scene[48];
@@ -39,15 +43,17 @@ typedef struct UiState {
     size_t guest_count, guests_selected;
     char music_artist[80], song[16], music_now_playing[80];
     bool music_ready, music_playing, repeat_song, ignore_bedtimes;
+    bool party_active, fireworks_available;
+    char party_status[160];
+    uint32_t wardrobe_npc;
+    bool wardrobe_linked, wardrobe_locked;
+    char wardrobe_status[UI_TEXT], wardrobe_key[49];
     SongCopy songs[SOF_UI_MAX_SONGS];
     size_t song_count;
     SceneCopy presets[SOF_UI_PRESET_COUNT];
     size_t preset_count;
     SceneCopy replacing;
     char confirm_key[49];
-    uint32_t wardrobe_npc;
-    bool wardrobe_linked, wardrobe_locked;
-    char wardrobe_status[UI_TEXT], wardrobe_key[49];
     char notice[160];
     char hud[5][161];
     uint32_t hud_color[5];
@@ -62,7 +68,8 @@ typedef struct UiState {
 
 static UiState ui;
 static uintptr_t next_generation;
-static unsigned next_confirmation, next_wardrobe;
+static unsigned next_confirmation;
+static unsigned next_wardrobe;
 uintptr_t sof_ui_open_generation(void){return ui.open ? ui.generation : 0;}
 
 #define INK 0xE9DFC9FFu
@@ -210,7 +217,7 @@ static unsigned preset_number(void) {
 }
 
 static bool can_edit_seats(void) {
-    return ui.enabled && has(SOF_UI_CAP_SCENES);
+    return ui.enabled && has(SOF_UI_CAP_SCENES) && !ui.festival_show;
 }
 
 /* Confirm only the displayed layout. A second capture click, an old
@@ -244,6 +251,8 @@ static void build_presets(void) {
         snprintf(text, sizeof text, "Selected seating  /  %s", scene->name);
         add(EMF_UI_TEXT, NULL, text, 0, NULL);
     }
+    if (ui.festival_show)
+        add(EMF_UI_TEXT, NULL, "Save or switch seating after the Festival.", EMF_UI_DIM, NULL);
     if (*ui.confirm_key) {
         snprintf(text, sizeof text, "Replace %s with the seats held now? Absent residents will lose their saved seats.", scene->name);
         add(EMF_UI_TEXT, NULL, text, 0, NULL);
@@ -281,11 +290,39 @@ static void build_presets(void) {
     }
 }
 
+static void build_guest_hours(void) {
+    if (!has(SOF_UI_CAP_SCENES)) return;
+    add(EMF_UI_TEXT, NULL, ui.ignore_bedtimes ?
+        "Invited guests can stay up." : "Guests follow normal bedtimes.", 0,
+        "Applies to invited residents during the event. Other residents keep their usual hours.");
+    add(EMF_UI_BUTTON, "scene.bedtimes", ui.ignore_bedtimes ?
+        "Use normal bedtimes" : "Let invited guests stay up",
+        needs_enabled(), ui.enabled ? "Change the rule for this world." : "Turn on resident controls to change this rule.");
+}
+
 static void build_gathering(void) {
     static const unsigned ranges[] = {SOF_F7_RANGE_METRES, SOF_RECALL_DEFAULT_METRES};
     char text[UI_TEXT], key[49];
     uint32_t disabled = needs_enabled();
     add(EMF_UI_HEADING, NULL, "Gathering", 0, NULL);
+    if (has(SOF_UI_CAP_PARTY)) {
+        add(EMF_UI_BUTTON, ui.party_active ? "party.end" : "party.start",
+            ui.festival_show ? "End Festival" : ui.party_active ? "End gathering" : "Gather",
+            (ui.arm_available || ui.enabled) ? 0 : EMF_UI_DISABLED,
+            ui.festival_show ? "End the show and return available guests to their previous places." :
+            ui.party_active ? "End this gathering and release guests." : "Meet at nearby chairs for music and conversation.");
+        if (ui.fireworks_available) add(EMF_UI_BUTTON, "party.fireworks", "Barrel effects", EMF_UI_SAME_LINE,
+            "Choose confetti, rockets or silence.");
+        if (!ui.party_active) add(EMF_UI_BUTTON, "party.banquet", "Seat a banquet here",
+            (ui.arm_available || ui.enabled) ? EMF_UI_SAME_LINE : EMF_UI_DISABLED, "Seat the available guests together.");
+        if (ui.festival_show)
+            add(EMF_UI_TEXT, NULL, "Festival guests visit temporarily and return after the show.", EMF_UI_DIM, NULL);
+        if (*ui.party_status) add(EMF_UI_TEXT, NULL, ui.party_status, 0, NULL);
+        if (ui.musician_chair)
+            add(EMF_UI_BUTTON, "chair.open", "Open Musician's Chair", 0, "Choose a solo, the band or a Festival.");
+        else
+            add(EMF_UI_TEXT, NULL, "No Musician's Chair Detected", EMF_UI_DIM, "Craft one at the Workbench with one twig. Stand within six metres of it.");
+    }
     snprintf(text, sizeof text, "Chair search range  /  %u m from you", ui.recall_metres);
     add(EMF_UI_TEXT, NULL, text, disabled ? EMF_UI_DIM : 0, NULL);
     for (size_t i = 0; i < sizeof ranges / sizeof ranges[0]; ++i) {
@@ -319,12 +356,7 @@ static void build_gathering(void) {
     }
     if (has(SOF_UI_CAP_RELEASE))
         add(EMF_UI_BUTTON, "release.all", "Release everyone", disabled, "Allows seated residents to return to their routines.");
-    add(EMF_UI_TEXT, NULL, ui.ignore_bedtimes ?
-        "Invited guests can stay up." : "Guests follow normal bedtimes.", 0,
-        "Applies to gathering seats in this world. Residents already asleep are skipped.");
-    add(EMF_UI_BUTTON, "scene.bedtimes", ui.ignore_bedtimes ?
-        "Use normal bedtimes" : "Let invited guests stay up", disabled,
-        ui.enabled ? "Change the rule for this world." : "Turn on chair controls to change this rule.");
+    build_guest_hours();
     if (ui.show_guests && has(SOF_UI_CAP_AUTO_SEAT)) {
         add(EMF_UI_BUTTON, "guests.all", "Select all", disabled, NULL);
         add(EMF_UI_BUTTON, "guests.clear", "Clear all", disabled | EMF_UI_SAME_LINE, NULL);
@@ -338,8 +370,68 @@ static void build_gathering(void) {
     }
 }
 
+static void build_music(void) {
+    char text[UI_TEXT], key[49];
+    uint32_t disabled = needs_enabled();
+    if (has(SOF_UI_CAP_MUSIC)) {
+        add(EMF_UI_HEADING, NULL, "Music", 0, NULL);
+        if (ui.music_playing) snprintf(text, sizeof(text), "%s is playing %s", *ui.music_artist ? ui.music_artist : "The musician", *ui.music_now_playing ? ui.music_now_playing : "a lute tune");
+        else if (ui.music_ready) snprintf(text, sizeof(text), "%s is ready to play", *ui.music_artist ? ui.music_artist : "The musician");
+        else if (!ui.arm_available && !ui.enabled) snprintf(text, sizeof(text), "Music is unavailable in this world.");
+        else snprintf(text, sizeof(text), "Seat %s to play lute music.", *ui.music_artist ? ui.music_artist : "the musician");
+        add(EMF_UI_TEXT, NULL, text, EMF_UI_DIM, NULL);
+        const SongCopy *song=selected_song();
+        if (song) {
+            unsigned seconds=(song->duration_ms+999)/1000;
+            snprintf(text,sizeof text,"Selected: %s - %u:%02u",song->name,seconds/60,seconds%60);
+            add(EMF_UI_TEXT,NULL,text,0,NULL);
+        } else add(EMF_UI_TEXT,NULL,"No lute songs are installed.",EMF_UI_DIM,NULL);
+        if(ui.chair_page) add(EMF_UI_BUTTON, "chair.solo", "▶ Play Valory's solo", song && (ui.arm_available || ui.enabled) && !ui.party_active ? 0 : EMF_UI_DISABLED, "Valory comes to this chair and repeats the selected lute tune.");
+        else add(EMF_UI_BUTTON, "music.play", "Play", ui.enabled && ui.music_ready && song ? 0 : EMF_UI_DISABLED, "Quieter at a distance.");
+        if(!ui.festival_show) add(EMF_UI_BUTTON, "music.stop", ui.chair_page ? "■ Stop" : "Stop", ((ui.music_playing || ui.band_only) ? 0 : EMF_UI_DISABLED) | EMF_UI_SAME_LINE, NULL);
+        if (!ui.chair_page) {
+            add(EMF_UI_TEXT, NULL, ui.repeat_song ? "Song repeats." : "Song plays once.", EMF_UI_DIM, NULL);
+            add(EMF_UI_BUTTON, "music.repeat", ui.repeat_song ? "Play once" : "Repeat song", needs_enabled(), NULL);
+        }
+        if (song) {
+            add(EMF_UI_BUTTON,"music.choose",ui.show_songs ? "Hide songs" : "Choose song",
+                (ui.chair_page ? 0 : disabled) | EMF_UI_SAME_LINE | (ui.show_songs ? EMF_UI_SELECTED : 0), NULL);
+            if (ui.show_songs) for (size_t i=0;i<ui.song_count;i++) {
+                unsigned duration=(ui.songs[i].duration_ms+999)/1000;
+                snprintf(key,sizeof key,"song.%s",ui.songs[i].id);
+                snprintf(text,sizeof text,"%s - %u:%02u",ui.songs[i].name,duration/60,duration%60);
+                add(EMF_UI_ROW,key,text,(ui.chair_page ? 0 : disabled) | (!strcmp(ui.song,ui.songs[i].id) ? EMF_UI_SELECTED : 0), NULL);
+            }
+        }
+        add(EMF_UI_SEPARATOR, NULL, NULL, 0, NULL);
+    }
+}
+
+static void build_band(void) {
+    if (ui.festival_show) {
+        add(EMF_UI_BUTTON, "party.end", "End Festival", 0, "Stop the performance and release guests.");
+        add(EMF_UI_TEXT, NULL, "Festival guests visit temporarily and return after the show.", EMF_UI_DIM, NULL);
+    }
+    else {
+        bool ready=ui.song_count==15 || ui.song_count==16;
+        add(EMF_UI_BUTTON,"chair.festival","▶ Festival Show", (!ui.party_active||ui.band_only) && ready && (ui.enabled||ui.arm_available) ? 0 : EMF_UI_DISABLED,
+            ui.song_count==16 ? "Gather the band and guests for 16 songs including The Borrowed Stars. Leave open floor facing the stage." :
+            "Gather the band and guests for the original 15 songs. Leave open floor facing the stage.");
+        if (!ready)
+            add(EMF_UI_TEXT, NULL, "Prepare the Festival music first. See music setup in START HERE.md.", EMF_UI_DIM, NULL);
+    }
+    add(EMF_UI_BUTTON,"chair.band","Invite the band", !ui.party_active && selected_song() && (ui.enabled || ui.arm_available) ? 0 : EMF_UI_DISABLED, "Summon the band for the selected song. Only Valory uses the chair.");
+    add(EMF_UI_BUTTON,"band.open","Band members",0,NULL);
+    if (!ui.show_band) return;
+    for (unsigned i=0;i<SOF_BAND_COUNT;i++){
+        char text[UI_TEXT];
+        snprintf(text,sizeof text,"%s - %s",sof_band_defaults[i].instrument,sof_band_defaults[i].name);
+        add(EMF_UI_TEXT,NULL,text,0,NULL);
+    }
+}
+
 /* A wardrobe button belongs to one authoritative selection and operation.
- * Retire it on a control or selection change so a queued click cannot act
+ * Retire it on a control or party transition so a queued click cannot act
  * on a later selection, even if the player selects the same resident again. */
 static void renew_wardrobe_key(void) {
     if (!ui.wardrobe_npc) ui.wardrobe_key[0] = 0;
@@ -349,7 +441,7 @@ static void renew_wardrobe_key(void) {
 
 static void update_wardrobe(const SofUiSummary *summary) {
     uint32_t npc = summary->wardrobe_supported && selected_resident() ? ui.selected : 0;
-    bool locked = !ui.enabled || summary->wardrobe_busy;
+    bool locked = !ui.enabled || summary->wardrobe_busy || ui.party_active || ui.band_only || ui.festival_show;
     bool changed = ui.wardrobe_npc != npc || ui.wardrobe_linked != summary->wardrobe_linked ||
                    ui.wardrobe_locked != locked;
     ui.wardrobe_npc = npc;
@@ -363,7 +455,9 @@ static void build_wardrobe(void) {
     if (!ui.wardrobe_npc || ui.wardrobe_npc != ui.selected || !*ui.wardrobe_key) return;
     if (*ui.wardrobe_status) add(EMF_UI_TEXT, NULL, ui.wardrobe_status, 0, NULL);
     add(EMF_UI_TEXT, NULL, "Appearance only. Items stay on the armour mannequin.", EMF_UI_DIM, NULL);
-    if (ui.wardrobe_locked)
+    if (ui.party_active || ui.band_only || ui.festival_show)
+        add(EMF_UI_TEXT, NULL, "Change outfits after the gathering ends.", EMF_UI_DIM, NULL);
+    else if (ui.wardrobe_locked)
         add(EMF_UI_TEXT, NULL, "Finish the seating change before changing outfits.", EMF_UI_DIM, NULL);
     else if (!ui.wardrobe_linked)
         add(EMF_UI_TEXT, NULL, "Stand within 3 m of a single dressed mannequin.", EMF_UI_DIM, NULL);
@@ -378,6 +472,21 @@ static void build(void) {
     uint32_t disabled = needs_enabled();
     ui.count = 0;
     if (*ui.confirm_key && !replacing_scene(selected_scene())) ui.confirm_key[0] = 0;
+    if (ui.chair_page) {
+        build_music();
+        build_band();
+        if (ui.party_active && !ui.band_only)
+            add(EMF_UI_TEXT, NULL, "End the gathering in Village controls to start Festival.", 0, NULL);
+        else if (ui.band_only && *ui.party_status) add(EMF_UI_TEXT, NULL, ui.party_status, 0, NULL);
+        build_guest_hours();
+        if (*ui.status) add(EMF_UI_TEXT, NULL, ui.status, 0, NULL);
+        add(EMF_UI_BUTTON, "chair.back", "Village controls", 0, NULL);
+        return;
+    }
+    if (has(SOF_UI_CAP_PARTY)) {
+        build_gathering();
+        add(EMF_UI_SEPARATOR, NULL, NULL, 0, NULL);
+    }
     add(EMF_UI_HEADING, NULL, ui.enabled ? "Chair controls are active" :
         ui.armed ? "Chair controls are paused" : "Chair controls are off", ui.enabled ? 0 : EMF_UI_DIM, NULL);
     if (has(SOF_UI_CAP_ARM))
@@ -409,11 +518,11 @@ static void build(void) {
     add(EMF_UI_BUTTON, "view.residents", ui.show_residents ? "Hide residents" : "Choose resident",
         disabled | ((has(SOF_UI_CAP_SEAT) || has(SOF_UI_CAP_RELEASE)) ? EMF_UI_SAME_LINE : 0) |
         (ui.show_residents ? EMF_UI_SELECTED : 0), NULL);
+    build_wardrobe();
     if (has(SOF_UI_CAP_VISITS)) {
         add(EMF_UI_BUTTON, "visit.here", "Invite here", needs_selection(), "Stand on clear, level ground.");
         add(EMF_UI_BUTTON, "visit.return", "Return home", needs_selection() | EMF_UI_SAME_LINE, "Ends the selected resident's visit.");
     }
-    build_wardrobe();
     if (ui.show_residents) for (size_t i = 0; i < ui.resident_count; ++i) {
         const ResidentCopy *resident = &ui.residents[i];
         snprintf(text, sizeof text, "%s%s", resident->name, resident->assigned ? " (Has a chair)" : "");
@@ -422,41 +531,15 @@ static void build(void) {
     }
     if (has(SOF_UI_CAP_SCENES)) {
         add(EMF_UI_SEPARATOR, NULL, NULL, 0, NULL);
-        build_gathering();
-        add(EMF_UI_SEPARATOR, NULL, NULL, 0, NULL);
+        if (!has(SOF_UI_CAP_PARTY)) {
+            build_gathering();
+            add(EMF_UI_SEPARATOR, NULL, NULL, 0, NULL);
+        }
         build_presets();
     } else if (has(SOF_UI_CAP_RELEASE))
         add(EMF_UI_BUTTON, "release.all", "Release everyone", disabled, NULL);
     add(EMF_UI_SEPARATOR, NULL, NULL, 0, NULL);
-    if (has(SOF_UI_CAP_MUSIC)) {
-        add(EMF_UI_HEADING, NULL, "Music", 0, NULL);
-        if (ui.music_playing) snprintf(text, sizeof(text), "%s is playing %s", *ui.music_artist ? ui.music_artist : "The musician", *ui.music_now_playing ? ui.music_now_playing : "a lute tune");
-        else if (ui.music_ready) snprintf(text, sizeof(text), "%s is ready to play", *ui.music_artist ? ui.music_artist : "The musician");
-        else if (!ui.arm_available && !ui.enabled) snprintf(text, sizeof(text), "Music is unavailable in this world.");
-        else snprintf(text, sizeof(text), "Seat %s to play lute music.", *ui.music_artist ? ui.music_artist : "the musician");
-        add(EMF_UI_TEXT, NULL, text, EMF_UI_DIM, NULL);
-        const SongCopy *song=selected_song();
-        if (song) {
-            unsigned seconds=(song->duration_ms+999)/1000;
-            snprintf(text,sizeof text,"Selected: %s - %u:%02u",song->name,seconds/60,seconds%60);
-            add(EMF_UI_TEXT,NULL,text,0,NULL);
-        } else add(EMF_UI_TEXT,NULL,"No lute songs are installed.",EMF_UI_DIM,NULL);
-        add(EMF_UI_BUTTON, "music.play", "Play", ui.enabled && ui.music_ready && song ? 0 : EMF_UI_DISABLED, "Quieter at a distance.");
-        add(EMF_UI_BUTTON, "music.stop", "Stop", (ui.music_playing ? 0 : EMF_UI_DISABLED) | EMF_UI_SAME_LINE, NULL);
-        add(EMF_UI_TEXT, NULL, ui.repeat_song ? "Song repeats." : "Song plays once.", EMF_UI_DIM, NULL);
-        add(EMF_UI_BUTTON, "music.repeat", ui.repeat_song ? "Play once" : "Repeat song", needs_enabled(), NULL);
-        if (song) {
-            add(EMF_UI_BUTTON,"music.choose",ui.show_songs ? "Hide songs" : "Choose song",
-                disabled | EMF_UI_SAME_LINE | (ui.show_songs ? EMF_UI_SELECTED : 0), NULL);
-            if (ui.show_songs) for (size_t i=0;i<ui.song_count;i++) {
-                unsigned duration=(ui.songs[i].duration_ms+999)/1000;
-                snprintf(key,sizeof key,"song.%s",ui.songs[i].id);
-                snprintf(text,sizeof text,"%s - %u:%02u",ui.songs[i].name,duration/60,duration%60);
-                add(EMF_UI_ROW,key,text,disabled | (!strcmp(ui.song,ui.songs[i].id) ? EMF_UI_SELECTED : 0), NULL);
-            }
-        }
-        add(EMF_UI_SEPARATOR, NULL, NULL, 0, NULL);
-    }
+    if (!ui.party_active || !has(SOF_UI_CAP_PARTY)) build_music();
     add(EMF_UI_BUTTON, "view.details", ui.show_details ? "Hide details & settings" : "Details & settings",
         ui.show_details ? EMF_UI_SELECTED : 0, "World eligibility, diagnostics and optional experimental settings.");
     if (ui.show_details) {
@@ -503,7 +586,7 @@ static EmfWindowDef definition(void) {
      * staff. Requiring the staff to be selected can block switching back. */
     def.flags = ui.host.window_features & (SOF_UI_WINDOW_COMPACT | SOF_UI_WINDOW_STAFF_INPUT);
     def.id = ui.id;
-    def.title = "Resident Controls";
+    def.title = ui.chair_page ? "Musician's Chair" : "Resident Controls";
     def.widgets = ui.widgets;
     def.count = ui.count;
     def.widget_size = sizeof(EmfUiWidget);
@@ -529,7 +612,7 @@ static bool deliver(EmfWorld *world, const SofUiRequest *request) {
     if (accepted && request->action == SOF_UI_SELECT) ui.selected = request->npc_id;
     if (accepted && (ui.wardrobe_npc != ui.selected || request->action == SOF_UI_WARDROBE_LINK ||
                      request->action == SOF_UI_WARDROBE_CLEAR)) {
-        ui.wardrobe_npc = 0;
+        ui.wardrobe_npc = 0; /* wait for the next host snapshot */
         ui.wardrobe_key[0] = ui.wardrobe_status[0] = 0;
     }
     copy(ui.notice, sizeof(ui.notice), accepted ? "" : "Action unavailable. See Details & settings.");
@@ -570,6 +653,7 @@ static void on_event(EmfWorld *world, const EmfUiEvent *event, void *user) {
     if (!event || (uintptr_t)user != ui.generation) return;
     if (event->kind == EMF_UI_CLOSED) {
         ui.confirm_key[0] = 0;
+        ui.chair_page = 0;
         ui.open = false;
         if (event->reason == EMF_UI_BY_PLAYER && ui.host.player_closed) ui.host.player_closed();
         return;
@@ -581,6 +665,11 @@ static void on_event(EmfWorld *world, const EmfUiEvent *event, void *user) {
     ui.confirm_key[0] = 0; /* any other action dismisses the prompt */
     if (!strcmp(key, "scene.cancel")) { refresh(); return; }
     if (!strcmp(key, "close")) { sof_ui_close(); return; }
+    if (!strcmp(key, "chair.open") || !strcmp(key, "chair.back")) {
+        ui.chair_page = !strcmp(key, "chair.open") ? ui.musician_chair : 0;
+        ui.show_band = ui.show_songs = false;
+        refresh(); return;
+    }
     if (!strcmp(key, "view.residents")) {
         ui.show_residents = !ui.show_residents;
         if (ui.show_residents) ui.show_guests = false;
@@ -612,9 +701,26 @@ static void on_event(EmfWorld *world, const EmfUiEvent *event, void *user) {
     memset(&request, 0, sizeof(request));
     request.npc_id = ui.selected;
     request.key = "";
-    if (!strcmp(key, "arm.toggle") && has(SOF_UI_CAP_ARM) && (ui.arm_available || ui.armed)) {
+    if (!strcmp(key, "chair.solo") && ui.chair_page) {
+        request.action = SOF_UI_CHAIR_SOLO;
+        request.chair_entity = ui.chair_page;
+        request.key = ui.song;
+    } else if (!strcmp(key,"band.open")&&has(SOF_UI_CAP_PARTY)){
+        ui.show_band=!ui.show_band;refresh();return;
+    } else if (!strcmp(key,"chair.festival") && ui.chair_page && !ui.festival_show && (!ui.party_active||ui.band_only)) {
+        request.action=SOF_UI_FESTIVAL_SHOW;request.chair_entity=ui.chair_page;request.key=ui.song;
+    } else if (!strcmp(key,"chair.band") && ui.chair_page && !ui.party_active) {
+        request.action=SOF_UI_INVITE_BAND;request.chair_entity=ui.chair_page;request.key=ui.song;
+    } else if (!strcmp(key, "arm.toggle") && has(SOF_UI_CAP_ARM) && (ui.arm_available || ui.armed)) {
         request.action = SOF_UI_SET_ARMED;
         request.enabled = !ui.armed;
+    } else if ((!strcmp(key, "party.start") || !strcmp(key, "party.banquet")) && has(SOF_UI_CAP_PARTY) && !ui.party_active) {
+        request.action = !strcmp(key, "party.start") ? SOF_UI_PARTY_START : SOF_UI_BANQUET;
+        request.key = ui.song;
+    } else if (!strcmp(key, "party.fireworks") && ui.party_active && ui.fireworks_available) {
+        request.action = SOF_UI_PARTY_FIREWORKS;
+    } else if (!strcmp(key, "party.end") && has(SOF_UI_CAP_PARTY) && ui.party_active) {
+        request.action = SOF_UI_PARTY_END;
     } else if (*ui.wardrobe_key && !strcmp(key, ui.wardrobe_key) && !ui.wardrobe_locked &&
                ui.selected && ui.wardrobe_npc == ui.selected) {
         request.action = ui.wardrobe_linked ? SOF_UI_WARDROBE_CLEAR : SOF_UI_WARDROBE_LINK;
@@ -705,7 +811,9 @@ static void on_event(EmfWorld *world, const EmfUiEvent *event, void *user) {
     else if (!strcmp(key, "follow") && has(SOF_UI_CAP_FOLLOW) && ui.selected)
         request.action = ui.following ? SOF_UI_STOP_FOLLOW : SOF_UI_FOLLOW;
     else return;
-    if (!ui.enabled && request.action != SOF_UI_SET_ARMED && request.action != SOF_UI_MUSIC_STOP) return;
+    if (!ui.enabled && request.action != SOF_UI_SET_ARMED && request.action != SOF_UI_MUSIC_STOP &&
+        request.action != SOF_UI_CHAIR_SOLO && request.action != SOF_UI_INVITE_BAND && request.action != SOF_UI_FESTIVAL_SHOW &&
+        request.action != SOF_UI_BANQUET && request.action != SOF_UI_PARTY_START && request.action != SOF_UI_PARTY_END) return;
     deliver(world, &request);
 }
 
@@ -732,18 +840,27 @@ bool sof_ui_toggle(EmfWorld *world) {
     if (ui.open) { sof_ui_close(); return true; }
     if (!world || world != ui.world || !ui.snapshot) return false;
     ui.confirm_key[0] = 0;
-    ui.generation = ++next_generation;
     renew_wardrobe_key();
+    ui.generation = ++next_generation;
     build();
     def = definition();
     ui.open = true;
     sof_ui_hint(NULL);
     if (!ui.api->window_open(&def)) {
+        ui.chair_page = 0;
         ui.open = false;
         copy(ui.status, sizeof(ui.status), "Cannot open panel: close the other EMF window or wheel.");
         return false;
     }
     return true;
+}
+
+bool sof_ui_open_chair(EmfWorld *world, uint32_t chair) {
+    if (ui.open || !chair || !ui.snapshot || world != ui.world) return false;
+    ui.chair_page = ui.musician_chair = chair;
+    if (sof_ui_toggle(world)) return true;
+    ui.chair_page = 0;
+    return false;
 }
 
 void sof_ui_update(EmfWorld *world, uint32_t selected_npc, const SofUiSummary *summary) {
@@ -776,6 +893,7 @@ void sof_ui_update(EmfWorld *world, uint32_t selected_npc, const SofUiSummary *s
     ui.snapshot = true;
     ui.selected = selected_npc;
     ui.capabilities = summary->capabilities;
+    ui.band_only=summary->band_only;ui.festival_show=summary->festival_show;
     ui.enabled = summary->controls_enabled;
     ui.schedules = summary->schedules_enabled;
     ui.following = summary->following;
@@ -785,6 +903,11 @@ void sof_ui_update(EmfWorld *world, uint32_t selected_npc, const SofUiSummary *s
     ui.music_playing = summary->music_playing;
     ui.repeat_song = summary->repeat_song;
     ui.ignore_bedtimes = summary->ignore_bedtimes;
+    ui.musician_chair = summary->musician_chair;
+    if (ui.chair_page && ui.chair_page != ui.musician_chair) ui.chair_page = 0;
+    ui.party_active = summary->party_active;
+    ui.fireworks_available = summary->fireworks_available;
+    copy(ui.party_status, sizeof ui.party_status, summary->party_status);
     copy(ui.music_artist, sizeof(ui.music_artist), summary->music_artist);
     copy(ui.music_now_playing, sizeof(ui.music_now_playing), summary->music_now_playing);
     ui.song_count = 0;
@@ -851,6 +974,7 @@ void sof_ui_update(EmfWorld *world, uint32_t selected_npc, const SofUiSummary *s
 void sof_ui_close(void) {
     bool was_open = ui.open;
     ui.confirm_key[0] = 0;
+    ui.chair_page = 0;
     ui.open = false;
     sof_ui_hint(NULL);
     ui.generation = ++next_generation; /* queued events from the old window are stale */

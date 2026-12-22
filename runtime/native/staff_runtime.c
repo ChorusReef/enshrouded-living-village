@@ -13,6 +13,8 @@
 #include <errno.h>
 #include "runtime_api.h"
 #include "engine_build.h"
+#include "audience_reaction.h"
+#include "../band.h"
 #include "resident_names.h"
 #include "home_guard.h"
 #include "../recall_range.h"
@@ -24,6 +26,9 @@ static SofAssignmentPool pool;
 static uint32_t staff_npc_id;
 static uint32_t observed_staff_npc;
 static bool authorized;
+/* Server posts one request for the very next resident step only. All access
+ * shares the existing worker lock. No ECS pointers cross callback boundaries. */
+static SofAudienceReaction audience_request;
 static uint64_t load_generation;
 static uint64_t manual_generation;
 static bool key_was_down,release_was_down;
@@ -42,10 +47,21 @@ static struct {SofGuestMove pending,visiting;uint64_t deadline;} guest_move;
  * the original radius and context pointer are restored after every call. */
 typedef struct {__declspec(align(16)) uint8_t bytes[SOF_NPC_TEMPLATE_SIZE];bool busy;} SeatTemplateSlot;
 static SeatTemplateSlot seat_template_slots[SOF_STAFF_NPC_COUNT];
+typedef struct {
+ SofFestivalMark mark;uint64_t expires;bool busy;
+ _Alignas(16) uint8_t copy[SOF_NPC_SAVED_SIZE];
+} FestivalSlot;
+static FestivalSlot festival_slots[SOF_STAFF_NPC_COUNT];
+static unsigned festival_marks;
+static void clear_marks_locked(void){
+ if(!festival_marks)return;
+ for(unsigned i=0;i<SOF_STAFF_NPC_COUNT;i++)festival_slots[i].expires=0;
+ festival_marks=0;
+}
 static const SofResidentView* resident_cached(uint32_t npc);
 static SofAssignment* actor_assignment(void*ctx);
 static HomeEntry* home_entry(uint32_t npc){for(size_t i=0;i<SOF_STAFF_NPC_COUNT;i++)if(sof_staff_npcs[i].npc==npc)return &home_entries[i];return NULL;}
-static void clear_home_guards(void){memset(home_entries,0,sizeof home_entries);memset(&guest_move,0,sizeof guest_move);resident_cache_ms=0;}
+static void clear_home_guards(void){memset(home_entries,0,sizeof home_entries);memset(&guest_move,0,sizeof guest_move);resident_cache_ms=0;audience_request=(SofAudienceReaction){0};clear_marks_locked();}
 static unsigned long adapter_fault;
 static bool server_tick_faulted;
 static __declspec(thread) const char *tick_stage;
@@ -102,7 +118,7 @@ static void cancel_departures_locked(void){
  }
 }
 void sof_native_cancel_current_seat_releases(void){AcquireSRWLockExclusive(&lock);cancel_departures_locked();ReleaseSRWLockExclusive(&lock);}
-static void manual_action(void){AcquireSRWLockExclusive(&lock);manual_generation++;cancel_departures_locked();ReleaseSRWLockExclusive(&lock);}
+static void manual_action(void){AcquireSRWLockExclusive(&lock);manual_generation++;audience_request=(SofAudienceReaction){0};cancel_departures_locked();ReleaseSRWLockExclusive(&lock);}
 const EmfApi* sof_native_api(void){return g;}
 size_t sof_native_resident_count(void){return SOF_STAFF_NPC_COUNT;}
 uint32_t sof_native_resident_id(size_t i){return i<SOF_STAFF_NPC_COUNT?sof_staff_npcs[i].npc:0;}
@@ -115,21 +131,22 @@ static bool known_npc(uint32_t npc){for(size_t i=0;i<SOF_STAFF_NPC_COUNT;i++)if(
 void sof_native_authorize(uint32_t current_session,uint16_t slot,bool allowed){
  AcquireSRWLockExclusive(&lock);
  bool ok=allowed&&!server_tick_faulted&&slot>0&&slot<=255&&pool.slot==slot&&current_session!=0&&pool.session==current_session;
- if(!ok){cancel_departures_locked();sof_pool_release_all(&pool);memset(&guest_move,0,sizeof guest_move);pool.armed=false;}else pool.bound_slot=slot;authorized=ok;
+ if(!ok){clear_marks_locked();audience_request=(SofAudienceReaction){0};cancel_departures_locked();sof_pool_release_all(&pool);memset(&guest_move,0,sizeof guest_move);pool.armed=false;}else pool.bound_slot=slot;authorized=ok;
  ReleaseSRWLockExclusive(&lock);
 }
 void sof_native_gathering_bedtime(bool ignore){
  AcquireSRWLockExclusive(&lock);pool.ignore_gathering_bedtime=ignore;ReleaseSRWLockExclusive(&lock);
 }
-void sof_native_mark_gathering(uint32_t npc,uint32_t chair,uint64_t origin){
+void sof_native_mark_gathering(uint32_t npc,uint32_t chair,uint64_t origin,bool invite_from_bed){
  AcquireSRWLockExclusive(&lock);
  SofAssignment*a=sof_pool_find(&pool,npc);
- if(sof_pool_allowed(&pool)&&sof_assignment_live(a)&&a->status!=SOF_STATUS_RELEASE_PENDING&&a->request.chair==chair&&a->origin_tag==origin)a->gathering_member=true;
+ if(sof_pool_allowed(&pool)&&sof_assignment_live(a)&&a->status!=SOF_STATUS_RELEASE_PENDING&&a->request.chair==chair&&a->origin_tag==origin){a->gathering_member=true;a->invite_from_bed=invite_from_bed;}
  ReleaseSRWLockExclusive(&lock);
 }
 bool sof_native_arm(bool enabled){
  AcquireSRWLockExclusive(&lock);bool ok=authorized&&!server_tick_faulted&&pool.slot>0&&pool.slot<=255&&pool.slot==pool.bound_slot&&pool.session!=0;
- if(!enabled){alignment_trial_npc=0;cancel_departures_locked();sof_pool_release_all(&pool);memset(&guest_move,0,sizeof guest_move);pool.armed=false;}else if(ok)pool.armed=true;
+ if(!enabled)clear_marks_locked();
+ if(!enabled){alignment_trial_npc=0;audience_request=(SofAudienceReaction){0};cancel_departures_locked();sof_pool_release_all(&pool);memset(&guest_move,0,sizeof guest_move);pool.armed=false;}else if(ok)pool.armed=true;
  ReleaseSRWLockExclusive(&lock);return !enabled||ok;
 }
 bool sof_native_select(uint32_t npc){
@@ -141,6 +158,34 @@ bool sof_native_seat(uint32_t npc,uint32_t chair){
 bool sof_native_seat_tagged(uint32_t npc,uint32_t chair,uint64_t tag,unsigned recall_metres){
  if(!known_npc(npc))return false;AcquireSRWLockExclusive(&lock);enum SofPoolResult r=authorized?sof_pool_request_tagged(&pool,npc,chair,GetTickCount64(),tag,recall_metres):SOF_POOL_GUARD;ReleaseSRWLockExclusive(&lock);
  return r==SOF_POOL_OK;
+}
+/* The named musicians use Reset with the existing HomeGuard. Never give
+ * a player-stationed musician a walk order or edit their roaming range. */
+bool sof_native_stage_seat(uint32_t npc,uint32_t actor,uint32_t chair,uint64_t tag,unsigned range){
+ bool member=false;
+ for(unsigned i=0;i<SOF_BAND_COUNT;i++)if(sof_band_defaults[i].resident==npc)member=true;
+ if(!actor||!member||!tag||!range)return false;
+ AcquireSRWLockExclusive(&lock);
+ const SofResidentView*r=resident_cached(npc);
+ bool ok=authorized&&r&&r->spawned&&r->entity==actor&&!sof_assignment_live(sof_pool_find(&pool,npc))&&
+         guest_move.pending.npc!=npc&&guest_move.visiting.npc!=npc&&
+         sof_pool_request_tagged(&pool,npc,chair,GetTickCount64(),tag,range)==SOF_POOL_OK;
+ if(ok)sof_pool_find(&pool,npc)->stage_actor=actor;
+ ReleaseSRWLockExclusive(&lock);
+ return ok;
+}
+bool sof_native_audience_seat(uint32_t npc,uint32_t actor,uint32_t chair,uint64_t tag,unsigned range,bool overnight){
+ if(!actor||!tag||!known_npc(npc)||!sof_audience_supported(npc))return false;
+ AcquireSRWLockExclusive(&lock);
+ const SofResidentView*r=resident_cached(npc);
+ bool ok=authorized&&r&&r->spawned&&r->entity==actor&&!sof_assignment_live(sof_pool_find(&pool,npc))&&
+         guest_move.pending.npc!=npc&&guest_move.visiting.npc!=npc&&
+         sof_pool_request_tagged(&pool,npc,chair,GetTickCount64(),tag,range)==SOF_POOL_OK;
+ if(ok){
+  SofAssignment*a=sof_pool_find(&pool,npc);
+  a->audience_actor=actor;a->gathering_member=true;a->invite_from_bed=overnight;
+ }
+ ReleaseSRWLockExclusive(&lock);return ok;
 }
 bool sof_native_move_guest(const SofGuestMove*move){
  if(!move||!callback_world||!known_npc(move->npc))return false;
@@ -165,6 +210,7 @@ SofNativeStatus sof_native_status(void){
  for(size_t i=0;i<SOF_MAX_ASSIGNMENTS;i++)if(sof_assignment_live(&pool.items[i]))s.live_count++;
  for(size_t i=0;i<SOF_STAFF_NPC_COUNT;i++)if(home_entries[i].guard.active)s.home_pending_count++;
  if(GetTickCount64()<guest_move.deadline)s.guest_pending=guest_move.pending.npc;
+ s.guest_visiting=guest_move.visiting.npc;
  ReleaseSRWLockShared(&lock);return s;
 }
 size_t sof_native_assignments(SofAssignmentView*out,size_t capacity){
@@ -240,11 +286,22 @@ static void worker_step(void*ctx){
     a->result=SOF_STALE;a->failure_reason=SOF_REASON_RELEASE_TIMEOUT;sof_pool_finish(a,SOF_STATUS_FAILED);
    }else
    if(requested==SOF_ACTION_SEAT&&pool.armed&&authorized){
-    if(worker_bedtime(ctx,NULL)){a->result=SOF_BUSY;a->failure_reason=SOF_REASON_BEDTIME;sof_pool_finish(a,SOF_STATUS_BEDTIME);}
+    if(worker_bedtime(ctx,a)){a->result=SOF_BUSY;a->failure_reason=SOF_REASON_BEDTIME;sof_pool_finish(a,SOF_STATUS_BEDTIME);}
+    else if(a->audience_actor&&(a->audience_actor!=a->request.npc||
+            !sof_audience_unoccupied(ptr(ctx,0x1b0),ptr(ctx,0x300),ptr(ctx,0x330),ptr(ctx,0x210),false))){
+     a->result=SOF_BUSY;a->failure_reason=SOF_REASON_NATIVE_REFUSED;sof_pool_finish(a,SOF_STATUS_FAILED);
+    }
     else{a->result=(int)sof_begin_seat(ctx,&a->request,pool.session,GetTickCount64(),&native);
     if(a->result==SOF_OK){a->status=SOF_STATUS_HOLDING;a->since_ms=GetTickCount64();a->last_seen_ms=a->since_ms;
      if(a->former_cleanup_pending&&a->former_cleanup_deadline_ms>a->since_ms+2000)a->former_cleanup_deadline_ms=a->since_ms+2000;
      clear_former_seat(ctx,a,a->since_ms);}
+    else if(a->stage_actor&&a->stage_actor==a->request.npc&&a->result==SOF_BUSY&&
+            a->deadline_ms&&GetTickCount64()<a->deadline_ms){
+     /* Native AI changed task between the server sample and this worker.
+      * Recheck position, chair and actor on a subsequent server tick.
+      * Do not send another Reset or extend the original summon deadline. */
+     a->status=SOF_STATUS_SUMMONED;a->result=-1;
+    }
     else{a->failure_reason=SOF_REASON_NATIVE_REFUSED;sof_pool_finish(a,SOF_STATUS_FAILED);}}
    }else{bool released=sof_release_seat_traced(ctx,&a->request,pool.session,&native,&a->release_trace);clear_own_reservation(ctx,&a->request);a->result=released?100:101;sof_pool_finish(a,a->bedtime_release?SOF_STATUS_BEDTIME:SOF_STATUS_RELEASED);}
   }
@@ -300,10 +357,123 @@ static bool alignment_detour(const void*current,const void*target,void*program,c
  }
  return original_alignment(current,target,program,change?copy:options);
 }
+/* Restrict the temporary saved view and per-actor trigger to exact profiles
+ * with matching worker and ActorInput layouts. A future seating port alone
+ * does not opt a new build into these operations. */
+static bool festival_worker_profile(void){return engine==&sof_1317040||engine==&sof_1326332;}
+static bool audience_allowed_locked(const SofAudienceReaction*t){
+ return festival_worker_profile()&&authorized&&!server_tick_faulted&&sof_pool_allowed(&pool)&&
+        pool.session==t->session&&pool.session==g->server_session()&&!sof_assignment_live(sof_pool_find(&pool,t->npc))&&
+        guest_move.pending.npc!=t->npc&&guest_move.visiting.npc!=t->npc;
+}
+bool sof_native_audience_queue(EmfWorld*w,const SofAudienceReaction*t,bool cancel){
+ if(!t||!t->actor)return false;
+ bool ok=false;
+ AcquireSRWLockExclusive(&lock);
+ __try{
+  if(cancel){
+   if(audience_request.actor==t->actor&&audience_request.npc==t->npc&&
+      audience_request.session==t->session&&audience_request.stamp==t->stamp&&audience_request.start==t->start)
+    audience_request=(SofAudienceReaction){0};
+   ok=true;
+  }else if(w&&w==callback_world&&!audience_request.actor&&t->key&&
+           t->key==sof_audience_happy(t->npc)&&audience_allowed_locked(t)){
+   audience_request=*t;ok=true;
+  }
+ }__finally{ReleaseSRWLockExclusive(&lock);}
+ return ok;
+}
+/* The NPC worker has just made its native choices. Yield if anything changed.
+ * Write only the existing, empty per-actor trigger context. Playback belongs
+ * to the normal simulation. Never reserve a common sequence or social slot. */
+static void audience_after_worker(void*ctx,uint32_t actor,const FestivalSlot*visit){
+ AcquireSRWLockExclusive(&lock);
+ __try{
+  if(audience_request.actor==actor){
+   const SofAudienceReaction t=audience_request;
+   audience_request=(SofAudienceReaction){0};
+   const uint8_t*identity=ptr(ctx,SOF_WORKER_TEMPLATE_CONTEXT);
+   uint8_t*input=ptr(ctx,0x240);
+   bool mark=visit&&visit->busy&&visit->expires>GetTickCount64()&&
+    visit->mark.actor==actor&&visit->mark.npc==t.npc&&visit->mark.session==t.session&&
+    !visit->mark.prepare&&visit->mark.range==0&&ptr(ctx,SOF_WORKER_SAVED_CONTEXT)==visit->copy;
+   if((!t.stationary||mark)&&identity&&u32(identity,0)==t.npc&&identity[52]==1&&audience_allowed_locked(&t)&&
+      !worker_bedtime(ctx,NULL)&&sof_reaction_free(ptr(ctx,0x1b0),ptr(ctx,0x300),ptr(ctx,0x330),ptr(ctx,0x210),input,t.stationary)&&
+      input[376]==t.call)
+    sof_reaction_bytes(&t,input+8);
+  }
+ }__except(EXCEPTION_EXECUTE_HANDLER){
+  adapter_fault=GetExceptionCode();pool.armed=false;sof_pool_release_all(&pool);
+ }
+ ReleaseSRWLockExclusive(&lock);
+}
+void sof_native_festival_mark(const SofFestivalMark*m){
+ AcquireSRWLockExclusive(&lock);
+ if(!m)clear_marks_locked();
+ else if(festival_worker_profile()&&authorized&&!server_tick_faulted&&sof_pool_allowed(&pool)&&m->session==pool.session){
+  for(unsigned i=0;i<SOF_STAFF_NPC_COUNT;i++)if(sof_staff_npcs[i].npc==m->npc){
+   FestivalSlot*s=&festival_slots[i];
+   if(s->expires)festival_marks--;
+   s->expires=0;
+   if(m->actor&&m->range>=0&&m->range<=6&&isfinite(m->point[0])&&isfinite(m->point[1])&&isfinite(m->point[2])){
+    s->mark=*m;s->expires=GetTickCount64()+(m->prepare?1800:3500);festival_marks++;
+   }
+   break;
+  }
+ }
+ ReleaseSRWLockExclusive(&lock);
+}
+/* Worker-local view only. Never write through an ECS saved pointer. A new
+ * placement, external task or lost heartbeat immediately retires the view. */
+static FestivalSlot*festival_view(void*ctx,void**saved){
+ if(!festival_marks||!authorized||server_tick_faulted||!sof_pool_allowed(&pool)||pool.session!=g->server_session())return NULL;
+ const uint8_t*t=ptr(ctx,SOF_WORKER_TEMPLATE_CONTEXT);
+ if(!t)return NULL;
+ uint32_t npc=u32(t,0);
+ for(unsigned i=0;i<SOF_STAFF_NPC_COUNT;i++){
+  FestivalSlot*s=&festival_slots[i];const SofFestivalMark*m=&s->mark;
+  if(!s->expires||m->npc!=npc)continue;
+  if(s->busy||m->session!=pool.session||m->actor!=native.current_entity(ctx)||
+     guest_move.pending.npc==npc||guest_move.visiting.npc==npc||GetTickCount64()>=s->expires)return NULL;
+  *saved=ptr(ctx,SOF_WORKER_SAVED_CONTEXT);
+  if(!*saved||memcmp(*saved,m->original,13)||memcmp((uint8_t*)*saved+16,m->original+16,4))return NULL;
+  memcpy(s->copy,*saved,sizeof s->copy);
+  memcpy(s->copy,m->point,12);s->copy[12]=1;memcpy(s->copy+16,&m->range,4);
+  s->busy=true;return s;
+ }
+ return NULL;
+}
+/* The stock Reset relocates the actor but can leave the old bed approach
+ * alive indefinitely. Finish precisely the furniture task sampled on the
+ * server, once, via the native state transition. Never edit a lease or bed. */
+static void festival_finish(void*ctx,FestivalSlot*s){
+ const SofFestivalMark*m=&s->mark;
+ if(!m->prepare||!native.set_state)return;
+ const uint8_t*d=ptr(ctx,0x1b0),*c=ptr(ctx,0x300),*dialog=ptr(ctx,0x330);
+ if(!d||!c||d[0]!=m->state||d[2]!=m->decision||u32(c,64)!=m->target||
+    u32(d,8)||d[12]>1||!dialog||dialog[8]||dialog[73]||u32(dialog,4))return;
+ if(!m->target){
+  /* A paused 0m resident may stay in FindTarget forever, without a lease.
+   * Retire just this sampled search. The stock worker owns the next task. */
+  if(d[0]==5&&(d[2]==2||d[2]==3)&&m->original[12]&&!u32(m->original,16)){
+   s->mark.prepare=false;native.set_state(ctx,3);
+  }
+  return;
+ }
+ bool bed=m->decision==5&&u32(c,72)==m->target&&(d[0]==6||d[0]==8||d[0]==13);
+ bool chair=m->decision==2&&(d[0]==6||d[0]==9||d[0]==13);
+ if(!bed&&!chair)return;
+ s->mark.target=0;
+ native.set_state(ctx,17);
+}
 static void worker_detour(void*ctx){
+ FestivalSlot*visit=NULL;void*saved=NULL;
+ uint32_t audience_actor=0;
  bool allow=false,widen=false,template_attached=false;void*original_template=NULL;float temporary_radius=0,original_bed=0;SeatTemplateSlot*template_slot=NULL;
  SofSeatRequest observed_request={0};SofWorkerSnapshot before={0};uint64_t observed_epoch=0;AcquireSRWLockExclusive(&lock);
  __try{SofAssignment*a=actor_assignment(ctx);
+  if(!a&&audience_request.actor&&native.current_entity&&native.current_entity(ctx)==audience_request.actor)
+   audience_actor=audience_request.actor;
   if(a&&a->status==SOF_STATUS_HOLDING&&!a->action&&pool.armed&&authorized){
    if(worker_bedtime(ctx,a))sof_pool_release(&pool,a->npc_id,true);
    else{sof_hold_seat(ctx,&a->request,pool.session,false,&native);clear_former_seat(ctx,a,GetTickCount64());}
@@ -318,6 +488,11 @@ static void worker_detour(void*ctx){
   }
   if(a)allow=sof_cursor_override(ctx,&a->request,g->server_session(),pool.slot,pool.bound_slot,a->status==SOF_STATUS_HOLDING&&pool.armed&&authorized&&!a->action,&native);
   if(allow){observed_request=a->request;observed_epoch=a->worker_observation_epoch;before=worker_snapshot(ctx);if(before.observed&&before.state==9)widen=prepare_seat_template(ctx,a->npc_id,&template_slot,&original_template,&temporary_radius,&original_bed);}
+  if(festival_marks&&(!a||(a->stage_actor&&a->status==SOF_STATUS_SUMMONED))){
+   visit=festival_view(ctx,&saved);
+   if(visit&&a&&!visit->mark.prepare){visit->busy=false;visit=NULL;}
+   if(visit)festival_finish(ctx,visit);
+  }
   const SofGuestMove*v=&guest_move.visiting;
   if(!widen&&v->npc&&pool.armed&&authorized&&v->session==pool.session&&pool.session==g->server_session()&&v->entity==native.current_entity(ctx)){
    const uint8_t*t=ptr(ctx,SOF_WORKER_TEMPLATE_CONTEXT),*position=ptr(ctx,0x168);
@@ -338,8 +513,14 @@ static void worker_detour(void*ctx){
    * the shared template remain original. The copy has process lifetime in case
    * native code retains a reference; its radius also returns to normal below. */
   if(widen&&ptr(ctx,SOF_WORKER_TEMPLATE_CONTEXT)==original_template){void*p=template_slot->bytes;memcpy((uint8_t*)ctx+SOF_WORKER_TEMPLATE_CONTEXT,&p,sizeof p);template_attached=true;}
+  if(visit&&ptr(ctx,SOF_WORKER_SAVED_CONTEXT)==saved){void*p=visit->copy;memcpy((uint8_t*)ctx+SOF_WORKER_SAVED_CONTEXT,&p,sizeof p);}
   original_worker(ctx);
+  if(audience_actor)audience_after_worker(ctx,audience_actor,visit);
  }__finally{
+  if(visit){
+   __try{if(ptr(ctx,SOF_WORKER_SAVED_CONTEXT)==visit->copy)memcpy((uint8_t*)ctx+SOF_WORKER_SAVED_CONTEXT,&saved,sizeof saved);}
+   __finally{AcquireSRWLockExclusive(&lock);visit->busy=false;ReleaseSRWLockExclusive(&lock);}
+  }
   __try{if(template_attached&&ptr(ctx,SOF_WORKER_TEMPLATE_CONTEXT)==template_slot->bytes)memcpy((uint8_t*)ctx+SOF_WORKER_TEMPLATE_CONTEXT,&original_template,sizeof original_template);}
   __finally{
    if(template_slot){memcpy(template_slot->bytes+SOF_NPC_BED_RADIUS_OFFSET,&original_bed,4);AcquireSRWLockExclusive(&lock);template_slot->busy=false;ReleaseSRWLockExclusive(&lock);}
@@ -428,7 +609,7 @@ static void summon_program(void*ctx,void*user){
   SofAssignment*a=&pool.items[i];if(a->status!=SOF_STATUS_SUMMON_PENDING||now>=a->deadline_ms)continue;
   const SofResidentView*r=resident_cached(a->npc_id);HomeEntry*h=home_entry(a->npc_id);
   if(!r||!r->spawned||r->entity!=a->summon_entity||now<resident_cache_ms||now-resident_cache_ms>250||!h||h->guard.active)continue;
-  if(a->recall_metres&&sof_sleep_window(day_hour,r->sleep_hour,r->wake_hour)){
+  if(a->recall_metres&&sof_assignment_at_bedtime(&pool,a,day_hour,r->sleep_hour,r->wake_hour)){
    a->failure_reason=SOF_REASON_BEDTIME;sof_pool_finish(a,SOF_STATUS_BEDTIME);continue;
   }
   const void*saved=g->program_read_other(ctx,"ActiveNpcStateSaved",r->entity,SOF_NPC_SAVED_SIZE);SofHomeGuard claim={0};
@@ -608,6 +789,19 @@ SofStaleSeatResult sof_native_release_stale_seat(uint32_t chair){
  __try{result=stale_seat_locked(callback_world,chair,GetTickCount64());}
  __finally{ReleaseSRWLockExclusive(&lock);}return result;
 }
+/* Check again while the invitation waits for a home guard or a batch slot.
+ * Only the original free actor can receive a Festival chair invitation. */
+static bool audience_chair_ready(EmfWorld*w,SofAssignment*a){
+ uint32_t e=a->audience_actor;
+ const SofResidentView*r=resident_cached(a->npc_id);
+ const uint8_t*t=component(w,SOF_NPC_TEMPLATE_HASH,e,SOF_NPC_TEMPLATE_SIZE,true);
+ if(!r||!r->spawned||r->entity!=e||!t||u32(t,0)!=a->npc_id||t[52]!=1||
+    guest_move.pending.npc==a->npc_id||guest_move.visiting.npc==a->npc_id||
+    (g->villager_moving&&g->villager_moving(w,e)))return false;
+ return sof_audience_unoccupied(component(w,SOF_NPC_DYNAMIC_HASH,e,SOF_NPC_DYNAMIC_SIZE,false),
+        component(w,SOF_NPC_COMMON_HASH,e,SOF_NPC_COMMON_SIZE,false),component(w,645485508u,e,96,false),
+        component(w,10390324u,e,3832,false),a->invite_from_bed&&pool.ignore_gathering_bedtime);
+}
 static void prepare_assignment(EmfWorld*w,SofAssignment*a,uint64_t now){
  if(a->status!=SOF_STATUS_QUEUED||!pool.armed||!authorized)return;uint32_t id=a->request.chair;
  const uint8_t*seat=component(w,SOF_CHAIR_TEMPLATE_HASH,id,SOF_CHAIR_TEMPLATE_SIZE,true);
@@ -626,13 +820,13 @@ static void prepare_assignment(EmfWorld*w,SofAssignment*a,uint64_t now){
  const SofResidentView*r=resident_cached(a->npc_id);
  /* Refuse disruptive staff resets during sleep; unknown schedules also refuse. */
  if(!r||!r->spawned){a->result=SOF_INVALID;size_t count=0;for(size_t i=0;i<SOF_STAFF_NPC_COUNT;i++)if(sof_staff_npcs[i].npc==a->npc_id)count=resident_counts[i];a->failure_reason=count>1?SOF_REASON_RESIDENT_AMBIGUOUS:SOF_REASON_RESIDENT_MISSING;sof_pool_finish(a,SOF_STATUS_FAILED);return;}
- if(sof_sleep_window(day_hour,r->sleep_hour,r->wake_hour)){a->result=SOF_BUSY;a->failure_reason=SOF_REASON_BEDTIME;sof_pool_finish(a,SOF_STATUS_BEDTIME);return;}
+ if(sof_assignment_at_bedtime(&pool,a,day_hour,r->sleep_hour,r->wake_hour)){a->result=SOF_BUSY;a->failure_reason=SOF_REASON_BEDTIME;sof_pool_finish(a,SOF_STATUS_BEDTIME);return;}
  a->sleep_hour=r->sleep_hour;a->wake_hour=r->wake_hour;a->position=(SofPoint){r->x,r->y,r->z};memcpy(a->transform,t,56);a->request.chair_position=p;
  const uint8_t*state=component(w,SOF_NPC_DYNAMIC_HASH,r->entity,SOF_NPC_DYNAMIC_SIZE,false);
  const uint8_t*common=component(w,SOF_NPC_COMMON_HASH,r->entity,SOF_NPC_COMMON_SIZE,false);
  const uint8_t*identity=component(w,SOF_NPC_TEMPLATE_HASH,r->entity,SOF_NPC_TEMPLATE_SIZE,true);
  if(identity&&u32(identity,0)==a->npc_id&&state&&common){diag->actor_observed=true;diag->actor_state=state[0];diag->actor_target=u32(common,64);}
- if(a->recall_metres&&(!state||state[0]==8)){a->failure_reason=SOF_REASON_BEDTIME;sof_pool_finish(a,SOF_STATUS_BEDTIME);return;}
+ if(a->recall_metres&&(!state||(state[0]==8&&!(a->invite_from_bed&&a->gathering_member&&pool.ignore_gathering_bedtime)))){a->failure_reason=SOF_REASON_BEDTIME;sof_pool_finish(a,SOF_STATUS_BEDTIME);return;}
  if(diag->owner){
   if(diag->owner!=r->entity){
    SofStaleSeatResult stale=stale_seat_locked(w,id,now);
@@ -767,6 +961,22 @@ static void progress_assignments(EmfWorld*w,uint64_t now){
   if(pool.items[i].recall_metres&&pool.items[i].status==SOF_STATUS_SUMMON_PENDING)pending_summons++;
  for(size_t i=0;i<SOF_MAX_ASSIGNMENTS;i++){
   SofAssignment*a=&pool.items[i];if(!sof_assignment_live(a))continue;
+  if(a->stage_actor&&a->status<=SOF_STATUS_SEAT_PENDING){
+   const SofResidentView*musician=resident_cached(a->npc_id);
+   if(!musician||!musician->spawned||musician->entity!=a->stage_actor){
+    a->result=SOF_STALE;a->failure_reason=SOF_REASON_REQUEST_STALE;sof_pool_finish(a,SOF_STATUS_STALE);continue;
+   }
+   const uint8_t*d=component(w,SOF_NPC_DYNAMIC_HASH,a->stage_actor,SOF_NPC_DYNAMIC_SIZE,false);
+   const uint8_t*dialog=component(w,645485508u,a->stage_actor,96,false);
+   if(!d||d[0]==11||d[2]==4||u32(d,8)||d[12]>1||
+      (dialog&&(dialog[8]||dialog[73]||u32(dialog,4)))||
+      (g->villager_moving&&g->villager_moving(w,a->stage_actor))){
+    a->result=SOF_BUSY;a->failure_reason=SOF_REASON_NATIVE_REFUSED;sof_pool_finish(a,SOF_STATUS_FAILED);continue;
+   }
+  }
+  if(a->audience_actor&&(a->status==SOF_STATUS_QUEUED||a->status==SOF_STATUS_SUMMON_PENDING)&&!audience_chair_ready(w,a)){
+   a->result=SOF_BUSY;a->failure_reason=SOF_REASON_NATIVE_REFUSED;sof_pool_finish(a,SOF_STATUS_FAILED);continue;
+  }
   bool gathering_queued=a->recall_metres&&a->status==SOF_STATUS_QUEUED;
   if(gathering_queued&&pending_summons>=MAX_PENDING_GATHERING_SUMMONS)continue;
   prepare_assignment(w,a,now);if(!sof_assignment_live(a))continue;
@@ -961,7 +1171,8 @@ static void loaded(uint16_t slot,void*u){(void)u;AcquireSRWLockExclusive(&lock);
 static void server_tick(EmfWorld*w){
  tick_stage="world kind";if(g->world_kind(w)!=EMF_WORLD_SERVER)return;
  tick_stage="session";uint32_t now_session=g->server_session();
- AcquireSRWLockExclusive(&lock);if(pool.session!=now_session){uint16_t slot=pool.slot;clear_home_guards();sof_pool_reset(&pool,now_session,slot,0,false);authorized=false;server_tick_faulted=false;staff_npc_id=observed_staff_npc=0;day_hour=NAN;}uint16_t slot=pool.slot;bool faulted=server_tick_faulted;bool eligible=authorized&&slot>0&&slot<=255&&slot==pool.bound_slot;ReleaseSRWLockExclusive(&lock);
+ /* Expire the prior server step's request even if the recipient did not run. */
+ AcquireSRWLockExclusive(&lock);audience_request=(SofAudienceReaction){0};if(pool.session!=now_session){uint16_t slot=pool.slot;clear_home_guards();sof_pool_reset(&pool,now_session,slot,0,false);authorized=false;server_tick_faulted=false;staff_npc_id=observed_staff_npc=0;day_hour=NAN;}uint16_t slot=pool.slot;bool faulted=server_tick_faulted;bool eligible=authorized&&slot>0&&slot<=255&&slot==pool.bound_slot;ReleaseSRWLockExclusive(&lock);
  if(faulted)return;
  callback_world=w;
   
@@ -1003,9 +1214,10 @@ static void tick(EmfWorld*w,void*u){
     * even disarming here would wait forever on a leaked lock. */
    AcquireSRWLockExclusive(&lock);
    server_tick_faulted=true;authorized=false;pool.armed=false;key_was_down=release_was_down=false;
+   clear_marks_locked();audience_request=(SofAudienceReaction){0};
    sof_pool_release_all(&pool);uint16_t slot=pool.slot;uint32_t session=pool.session;
    ReleaseSRWLockExclusive(&lock);
-   __try{sof_native_external_fault(tick_exception_code,tick_stage);}
+   __try{sof_native_external_fault(w,tick_exception_code,tick_stage);}
    __except(EXCEPTION_EXECUTE_HANDLER){} /* UI/log cleanup may also lack memory. */
    __try{g->log("staff_only_fans","Server tick fault code=0x%08x pc=%p stage=%s slot=%u session=%u; controls paused until next load/session",tick_exception_code,(void*)tick_exception_address,tick_stage?tick_stage:"unknown",slot,session);}
    __except(EXCEPTION_EXECUTE_HANDLER){}
@@ -1091,7 +1303,7 @@ __declspec(dllexport) bool emf_mod_load(const EmfApi *api){
  g->register_command("sof.worker.inspect"," <persistent npcId>: read copied before/after worker observations",command_worker_inspect,0);
  g->register_command("sof.worker.begin"," <persistent npcId>: begin a fresh diagnostic range without changing the native task",command_worker_begin,0);
  g->register_command("sof.align.inspect"," <persistent npcId>: copied native arrival-call diagnostics",command_alignment_inspect,0);
- g->log("sof_seat","0.2.20 standalone EMF API 49. Controls start paused. F7 seat, F6 release, F8 manager and cosmetic outfits.");
+ g->log("sof_seat","Living Village 1.1.0 standalone EMF API 49. Controls start paused. F7 seat, F6 release, F8 manager and Festival.");
  return true;
 }
 

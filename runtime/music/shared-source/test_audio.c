@@ -8,6 +8,7 @@
 #include <xaudio2.h>
 #include <combaseapi.h>
 #include <stdlib.h>
+#include <io.h>
 #include <stdbool.h>
 #include <math.h>
 #include <wchar.h>
@@ -59,8 +60,27 @@ static IXAudio2SourceVoiceVtbl source_vtable={.SetVolume=fake_volume,.SubmitSour
 static HRESULT WINAPI fake_create(IXAudio2**out,UINT32 flags,XAUDIO2_PROCESSOR processor){assert(mta_live&&!flags&&processor==XAUDIO2_DEFAULT_PROCESSOR);if(failure==2)return E_FAIL;engine.lpVtbl=&engine_vtable;master.lpVtbl=&master_vtable;source.lpVtbl=&source_vtable;*out=&engine;engine_live=true;return S_OK;}
 static void clean(void){assert(!allocations&&!player.pcm&&!player.voice&&!player.master&&!player.engine&&!player.mta&&!mta_live&&!engine_live&&!master_live&&!source_live);}
 int wmain(int argc,wchar_t**argv){
+ int16_t reference[]={4096,-4096,4096,-4096};
+ float reference_rms=pcm_rms((const BYTE*)reference,sizeof reference);
+ assert(reference_rms==.125f);
+ assert(fabsf(accompaniment_trim(reference_rms,reference_rms/2)-1.6f)<1e-6f);
+ assert(accompaniment_trim(reference_rms,.001f)==3&&accompaniment_trim(0,0)==1);
  assert(argc==2);wchar_t wav[256],long_wav[256],full_wav[256];assert(swprintf(wav,256,L"%ls\\silence.wav",argv[1])>0);assert(swprintf(long_wav,256,L"%ls\\overlong.wav",argv[1])>0);assert(swprintf(full_wav,256,L"%ls\\full-silence.wav",argv[1])>0);test_silence(wav,1000);test_silence(long_wav,60001);test_silence(full_wav,60000);
  assert(sof_audio_preview_duration_ms(full_wav)==60000); /* full-song upper bound */
+ assert(sof_audio_part_state(full_wav,60000)==SOF_PART_READY);
+ assert(sof_audio_part_state(wav,60000)==SOF_PART_INVALID);
+ assert(sof_audio_part_state(long_wav,60000)==SOF_PART_INVALID);
+ wchar_t absent[256];assert(swprintf(absent,256,L"%ls\\absent-optional-part.wav",argv[1])>0);
+ assert(sof_audio_part_state(absent,60000)==SOF_PART_MISSING);
+ /* A one-frame-short stream still rounds up to a 60,000 ms preview.
+  * The Festival accompaniment check requires sample-exact timing. */
+ FILE*part=_wfopen(full_wav,L"r+b");assert(part);
+ unsigned char length[4];test_put32(length,36+60000*96-2);
+ assert(!fseek(part,4,SEEK_SET)&&fwrite(length,1,4,part)==4);
+ test_put32(length,60000*96-2);
+ assert(!fseek(part,40,SEEK_SET)&&fwrite(length,1,4,part)==4);
+ assert(!_chsize_s(_fileno(part),44+60000*96-2)&&!fclose(part));
+ assert(sof_audio_preview_duration_ms(full_wav)==60000&&sof_audio_part_state(full_wav,60000)==SOF_PART_INVALID);
  assert(sof_audio_preview_duration_ms(wav)==1000&&!sof_audio_preview_duration_ms(long_wav));assert(!sof_audio_preview_play(long_wav,.3f));clean();
  for(failure=1;failure<=8;failure++){int before=starts;assert(!sof_audio_preview_play(wav,.3f));assert(sof_audio_preview_error()!=0&&starts==before);clean();}
  failure=0;assert(sof_audio_preview_play(wav,.3f)&&source_gain==.3f&&allocations==1);int before=starts;

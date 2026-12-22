@@ -1,0 +1,9 @@
+{
+  "id": "festival-wisp-lights",
+  "name": "Living Village - Festival Wisp Lights",
+  "version": "1.1.0",
+  "capabilities": [
+    "patch"
+  ],
+  "description": "Silent, temporary Festival lights in white, pink and seven spectrum colours."
+}

@@ -6,7 +6,8 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const { DEFAULT_GAME } = require('./game-music-reader.cjs');
-const { renderCatalogue } = require('./render-game-lute.cjs');
+const { renderCatalogue, leads, backing } = require('./render-game-lute.cjs');
+const stars = require('./render-borrowed-stars.cjs');
 
 function resolvedDestination(destination) {
   let existing = destination;
@@ -56,16 +57,18 @@ function prepareMusic(options) {
   const paths = validatePaths(options.gameDirectory, options.output);
   const result = renderCatalogue(paths.output, { gameDirectory: paths.gameDirectory });
   const metadata = JSON.parse(fs.readFileSync(path.join(paths.output, 'catalogue.private.json'), 'utf8'));
-  assert.equal(metadata.songs.length, 15, 'Incomplete music catalogue');
-  const expected = new Set(Array.from({ length: 15 }, (_, i) => `lute-${String(i + 1).padStart(2, '0')}.wav`));
-  for (const song of metadata.songs) {
+  assert.equal(metadata.songs.length, leads.length + 1, 'Incomplete music catalogue');
+  assert.equal(metadata.backing.length, backing.length + stars.names.length - 1, 'Incomplete band');
+  const expected = new Set([...leads, ...backing, ...stars.names]);
+  for (const song of [...metadata.songs, ...metadata.backing]) {
     assert(expected.delete(song.file), 'Unexpected or repeated prepared filename');
     const buffer = fs.readFileSync(path.join(paths.output, song.file));
     assert.equal(validateWave(buffer), song.durationMs, 'Prepared duration mismatch');
+    if (stars.names.includes(song.file)) assert.equal(buffer.length, 44 + 96 * stars.durationMs, 'Expected the full synthesized song');
     assert.equal(crypto.createHash('sha256').update(buffer).digest('hex'), song.sha256, 'Prepared audio hash mismatch');
   }
   assert.equal(expected.size, 0, 'Missing prepared tunes');
-  const receipt = { ...result, complete: true, requiresReflectionCache: false, requiresCompiler: false,
+  const receipt = { ...result, backingFiles: metadata.backing.length, complete: true, requiresReflectionCache: false, requiresCompiler: false,
     generatedGameAudioPrivate: true, createdUtc: new Date().toISOString() };
   fs.writeFileSync(path.join(paths.output, 'setup.private.json'), JSON.stringify(receipt, null, 2), { flag: 'wx' });
   return receipt;
@@ -86,15 +89,16 @@ function parseArguments(args) {
 function main(args = process.argv.slice(2)) {
   const options = parseArguments(args);
   if (options.help) {
-    console.log('Prepare Only Staff Fans lute music from your installed game.\n\n' +
+    console.log('Prepare the 15 game tunes and synthesize The Borrowed Stars locally.\n\n' +
       'node prepare-music.cjs --game "<Enshrouded folder>" --output "<new private folder>"\n\n' +
       'Requires Node.js with Zstandard support (tested with Node 24.22.1).\n' +
       'Choose a new output folder outside the game and saves. Keep generated music on your computer.\n' +
       'The generated folder can later be installed as the resident_controls/music folder.');
     return;
   }
+  console.log('Preparing the band and synthesizing The Borrowed Stars. This can take several minutes.');
   const result = prepareMusic(options);
-  console.log(`Prepared ${result.songs} lute tunes in ${result.output}\nValidated all 15 files. Keep this generated music private.`);
+  console.log(`Prepared ${result.songs} songs and ${result.backingFiles} backing parts in ${result.output}\nValidated all 80 files. Keep this generated music private.`);
 }
 module.exports = { prepareMusic, validatePaths, validateWave, parseArguments };
 if (require.main === module) {

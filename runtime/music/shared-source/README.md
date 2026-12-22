@@ -1,158 +1,103 @@
-# Existing lute songs: private shared audio
+# Living Village 1.1 music
 
-This supplies the controller's solo-local music beside held, seated Valory.
-It reads the installed game's lute notes and samples through the standalone,
-read-only `game-music-reader.cjs` decoder for the checked data build.
-Generated audio stays private and must not be distributed. The earlier procedural
-composition remains parked and is not installed.
+The full Festival uses **16 songs with five parts each**. Setup reads 15 tunes from the installed game and synthesizes an original one-minute piece, **The Borrowed Stars**. It creates 80 WAVs locally. The release contains the source and installer. Keep generated WAVs, extracted data, receipts and backup copies private.
 
-## Current evidence and candidate
+For normal installation follow [Your first Festival](../../../START%20HERE.md#your-first-festival) in the player ZIP. The commands here run from the **source root**. For the link between audio, performers and effects see [How the Festival follows the music](../../../docs/festival.md).
 
-- **0.1.12 live:** the playtester confirmed seated Valory with her lute, audible music,
-  and cutoff on release. Logs measured 15.003 seconds to natural finish and
-  20 ms from release request to stop. `runtime/current-music-live-run.txt`.
-- **0.1.13 live:** F8 playback and audible distance fade were confirmed by
-  the playtester. Two natural finishes were logged without native faults. Protected
-  continuing saves were unchanged. The game exited before a separate F8 Stop
-  check or final runtime-release observation. `runtime/current-distance-live-run.txt`.
-- **0.1.14 live:** the playtester confirmed two distinct tunes and the brief replay.
-  F8 song selection/Play and Stop callbacks were logged. Stop applied 17 ms after
-  the UI command and left Valory holding her seat. Final release/disarm produced
-  zero active assignments and stopped audio; game exit was then independently
-  verified. Continuing saves were unchanged. `runtime/current-song-live-run.txt`.
-  All fifteen files passed silent validation and 5,786 integrated controller
-  checks passed offline. Physical mouse interaction for every song is not proven.
+## Prepare and install
 
-The backend owns one XAudio2 source, at 0.30 gain within two metres, fading to
-silence at fifteen metres. This is distance attenuation, without directional
-panning or occlusion. Missing positions mute the source without restarting it.
-Release, bedtime, identity/chair change, disarm, load/session change and native
-fault stop it. The current tune never automatically loops or resumes.
+Use Windows x64, Node.js 24 with Zstandard support and the supported Enshrouded data. Setup was checked with Node.js 24.22.1 and game data 1326332. The scripts require no compiler, reflection cache or other project. Install the player files first. The music installer looks for `emf/mods/resident_controls/mod.json` and `resident_controls.dll` beside the game.
 
-F8 shows the selected tune and duration; Choose songs expands the list. Selecting
-a row does not play it. Play starts/restarts the chosen song; Stop leaves seating
-alone and cancels queued music starts. Only fixed validated local filenames are
-offered. The old `lute-preview.wav` remains a fallback if no full tunes exist.
-`sof.music.list`, `sof.music.start [song-id]`, `sof.music.stop` and
-`sof.music.status` provide the same bounded control and read-only telemetry.
-For automated UI checks, allow a frame/callback update after expanding the song
-list and after selecting a row before pressing Play. Batched `ui.click` commands
-can otherwise refer to widgets that have not been created yet.
+Close the game and server. In PowerShell replace the example paths. Choose a new output folder outside the game and saves. The script creates it.
 
-`render-game-lute.cjs` reads the default Lute `MidiSongResource`, its
-`MidiResource` and the linked Lute `SamplerInstrumentResource`. Resource lookup
-uses GUID **and type**. The preview is the first 15 seconds of the actual Lead
-track (`Musical_Instruments_Demo_09_MIDI`), using the installed game's samples.
-No new composition, animation, NPC writes, spawn or save editing is involved.
-`--catalogue <private-directory>` instead renders all fifteen full lute Lead
-tracks plus their release tails. Numbered labels are neutral placeholders, not
-the game's localized song names. Two tunes contain CC74 timbre events; the fixed
-sample renderer deliberately omits that effect and records its count in private
-metadata. Unknown MIDI controls still fail validation.
+```powershell
+$Tools = 'runtime/music/shared-source'
+$Game = 'C:\Games\Enshrouded'
+$Score = 'C:\Games\VillageMusic11'
+node "$Tools/install-music.cjs" status --game "$Game"
+```
 
-The song has millisecond timestamps: the final events agree with its 30,509 ms
-duration. The sampler has nine velocity/key ranges and mono signed-16 PCM.
-Its reflected array has over a million elements, so the reader's generic array
-limit is retained; this probe validates bounds and reads samples directly from
-the resource buffer. Base-pitch autocorrelation at 48 kHz gave 0.944–0.997 for
-the first four samples, compared with 0.117–0.845 at 44.1 kHz. The implemented
-pitch factor is `tuning * 2 ** ((note - 60) / 12)`.
+`status` reads the installation journal. An intact **Installed** set of 80 files is current. For **Prepared** or **RecoveryNeeded**, use the restore command below to resolve the interrupted installation before proceeding.
 
-Rendering includes note-off release, original velocity ranges and initial track
-volume, bounded gain and a final fade. Release shape/mix fidelity still need a
-listening comparison; this does not claim to reproduce the game's audio engine
-exactly. Directional audio, live unlock filtering and native strumming
-synchronization are not implemented. This is a disposable solo-world experiment.
+A complete older set of 75 files still plays the 15-song show when all five files for the extra song are absent. A library of 15 leads supports solo playback only. To upgrade either, prepare the new set first.
 
-Generate into a private D: cache. Do not commit or package generated game audio,
-sample data or extracted note lists. The reusable deliverables are original code
-and findings. `preview.c` supports `--validate-only` for silent offline checking;
-actual playback lasts at most 60 seconds and requires an attended ready signal.
-Only the playing PCM file is loaded, bounding stereo 48 kHz audio to 11.5 MB.
+```powershell
+node "$Tools/prepare-music.cjs" --game "$Game" --output "$Score"
+```
 
-## Offline preparation
+Wait for **Validated all 80 files**. This can take several minutes. Preparation reads the game and writes to the new folder. It plays no sound and leaves installation to the next step.
 
-`prepare-music.cjs --game <absolute-game-folder> --output <new-private-folder>`
-is the standalone preparation entry point. It requires Node.js with Zstandard
-support (checked with 24.22.1), but no compiler, reflection cache, sibling project,
-content patcher or playback helper. `--help` prints the usage. It prepares all
-fifteen tunes, validates PCM/durations/hashes and writes a completion receipt.
-It refuses existing output and destinations inside the game or saved-game data;
-path checks resolve existing ancestors so a junction into the game is refused.
-It does not install the output. `install-music.cjs install --game <folder> --source
-<prepared-folder>` handles that separate step; `restore --game <folder>` restores
-the previous library. It checks both game/server processes, manages only the fixed
-fifteen WAV names, backs up old files, and journals before replacement. Recovery
-checks old/new hashes against the original snapshot and refuses edits rather
-than overwriting them. Backups are retained. This is music-only installation, not
-the complete public mod installer.
+If `status` showed an **Installed** library of 15 or 75 files, run the restore command below now. For **Restored** or **Not managed by this installer**, proceed directly to installation.
 
-November 13: all fifteen files matched the accepted 0.1.14 audio baseline
-byte-for-byte. A source-only bundle staged by `stage-setup.cjs` reproduced the
-same outputs outside the checkout. Existing-output refusal, source manifest hashes
-and absence of bundled WAVs/reflection databases/binaries were checked. Private
-evidence: `runtime/current-music-setup-run.txt`. No additional listening trial is
-needed for identical audio. The native runtime/Valory behavior is unchanged.
+```powershell
+node "$Tools/install-music.cjs" install --game "$Game" --source "$Score"
+```
 
-`test-game-music-reader.cjs` uses artificial resource buffers/containers to check
-version/table/range refusal, immutable reads, cross-chunk decoding, bounded Zstd,
-MIDI validation, output/junction protection and CLI/PCM validation. It is included
-in `check.ps1`. Its junction test needs a filesystem/environment permitting
-creation of a temporary junction; the restricted helper sandbox refused that
-operation, and the ordinary private-drive check passed outside that sandbox.
+Expect **Installed** or **Already installed** with 80 files. The installer checks the prepared catalogue and receipt, validates file names, headers, sizes, durations and SHA-256 digests, then installs only the fixed WAVs into `emf/mods/resident_controls/music`. Repeating the same installation verifies the on-disk digests.
 
-`test-install-music.cjs` uses fake game/mod folders for install/restore,
-idempotence, busy-game refusal, automatic rollback, interrupted recovery, edited
-file/backup/journal refusal and unrelated-file preservation. Its checked recursive
-cleanup target is restricted to the fixture's resolved temporary root. The real
-Windows process probe was also verified without changing the live installation.
+To undo a managed install or recover an interruption, close the game and server and run this **before removing the controller**.
 
-`configure-world.cjs --check --game <folder> --slot <number>` now reports stored
-world/profile agreement and saved gathering counts without writing files or
-requiring the game to close. It distinguishes missing setup, a changed world,
-missing/malformed profiles and an empty gathering list. A matching report is not
-in-game chair validation. `test-configure-world.cjs` checks byte-identical files
-and directories before/after inspection, profile refusal and a save changing
-during the check. Normal configuration still requires a closed game and retains
-older profiles. A newly imported copy should be loaded once and quit normally
-before configuration: our Local7 trial changed identity on its first load.
+```powershell
+node "$Tools/install-music.cjs" restore --game "$Game"
+```
 
-Read `PROVENANCE.md` before distributing a setup candidate. The old research
-reader's MIT label for kfc-parser v0.2.0 was incorrect: upstream's license is GPL-3.0.
-This update records that fact rather than silently copying the old attribution.
-The source-only candidate is not a licensing clearance or a full public release.
+The journal retains the old and new hashes. Recovery accepts files matching one of those recorded states and restores the old library from verified backups. It refuses unexpected changes. If you edited the files, keep the edits and the original backups separate until the mismatch is resolved. Leave `.only-staff-fans-music.json` and `.music-backups` with the controller during upgrades. The journal filename is retained for compatibility with earlier releases.
 
-`node test-render.cjs` runs asset-free checks without speakers or file output.
-The tests cover MIDI order/ranges, overlapping notes, a measured 2x pitch change,
-silence after note-off/release, WAV bounds and fades.
+[configure-world.cjs](configure-world.cjs) handles Local world setup separately. Its `--check` action reads the current save identity, configuration and profile. A match establishes that those records agree. Chair availability still needs a loaded world.
 
-The developer-only `prepare.ps1 -OutputRoot <absolute-private-cache-folder> [-Catalogue] [-GameDirectory <folder>]` creates a new run,
-renders the private clip, compiles the Windows helper and runs only its silent
-validator. It never installs a mod, launches Enshrouded or plays sound. The script
-passed its combined fifteen-song run on November 13. The root `check.ps1`
-also runs the asset-free DSP checks and backend failure/cleanup harness. Its
-optional `-SilentAudioDevice` test uses real XAudio2 with all-zero PCM, including
-gain changes and cross-thread cleanup; it generates no audible musical signal.
+## How the five files line up
 
-## Historical integration: 0.1.12
+[game-music-reader.cjs](game-music-reader.cjs) reads `enshrouded.kfc` and `enshrouded.kfc_resources`. It checks the data build and bounds before decoding the collection, songs, MIDI and sampler resources. The song lookup uses both GUID and type. The reader also recognises historical resource layouts. Runtime compatibility is governed separately by the controller’s build guard.
 
-The 0.1.12 controller reads `music/lute-preview.wav` beside its DLL. Its explicit
-`sof.music.start` command requires enabled, bound LOCAL8 controls and a confirmed
-held Valory seat. It does not seat or move anyone. `sof.music.stop` stops the
-preview. Release, bedtime, identity/chair change, disarm, session/load change and
-native fault also stop it. The clip never loops or resumes automatically. If
-world ticks cease in a menu, the WAV still ends within that build's validated
-20-second maximum. The newer catalogue uses the same finite-buffer property
-with a 60-second validation limit.
+[render-game-lute.cjs](render-game-lute.cjs) chooses the lute’s `Lead` track for each song. For each accompaniment it prefers a playable `Back` track, falling back to the first playable track for that instrument. An absent or silent required part fails preparation. The file names and slot order must match `band_part_path` in [controller.c](../../controller.c).
 
-The integration compiled and passed 3,944 controller checks with mocked audio,
-plus current native/target checks. On November 13, the playtester confirmed Valory seated
-with her lute, audible music, and the replay cutting off on release. Telemetry
-records a 15.003-second natural finish and a stop 20 ms after release was requested.
-No native fault was logged. Evidence: `runtime/current-music-live-run.txt`.
-The volume was reported somewhat loud; this led to the quieter, distance-aware
-0.1.13 source described above.
-The private deployment bundle could not be created on November 12 because
-automatic approval review hit its usage limit. The November 13 retry succeeded:
-the exact DLL/audio/source hashes were verified and the private bundle staged.
-Installation and the single-Valory live trial subsequently passed on November 13.
+| Part | Example file for song 1 |
+| --- | --- |
+| Valory, lute | `lute-01.wav` |
+| Hannah Reed, flute | `lute-01-Flute.wav` |
+| Hugo Vanderhall, handpan | `lute-01-Hangdrum.wav` |
+| Marianne Reed, hand drum | `lute-01-DounDoun.wav` |
+| Lady Leclair, harp | `lute-01-Harp.wav` |
+
+The renderer writes 48 kHz mono signed 16-bit PCM. Notes use millisecond timestamps and velocity ranges. Pitched samples step by `tuning × 2^((note − 60) / 12)`. Unpitched samples advance one sample at a time. An early autocorrelation check on the first four lute samples gave 0.944–0.997 at 48 kHz versus 0.117–0.845 at 44.1 kHz. That check helped identify the sampling rate.
+
+Release envelopes are approximate. The renderer skips CC74 timbre, and ignores channel pressure and modulation in the accompaniment. Unsupported event types fail validation. The catalogue uses numbered titles and does not filter songs by player unlocks.
+
+## Composing a new movement
+
+[render-borrowed-stars.cjs](render-borrowed-stars.cjs) separates the cue sheet in `play` from its sound generators. The cue sheet calls functions such as `bell(time, note, volume, pan)`. Times are seconds and notes use MIDI numbers. To test a timing change, pass event collectors in place of the instruments as [test-render.cjs](test-render.cjs) does. You can compare musical attacks with [the flight cues](../../../festival/emf/mods/band_reference/wisp_accents.lua) without playing a sound.
+
+The score opens on D, with impacts at 7, 10 and 13 seconds. Chords then change every three seconds through six formations. The first voices fall away at 31 seconds. Bells at 33.30 and 33.47 seconds answer them. A descending cascade begins at 45 seconds and the last D sounds at 58.09 seconds.
+
+The filenames still designate the five stage positions. Here the lute carries the plucked lead and low choir, the flute carries the high choir, the handpan takes the bells, the drum plays the impacts and air effects, and the harp answers. These are synthesized timbres. Each mono part lasts exactly 2,880,000 frames at 48 kHz. A seeded noise source and one shared room impulse keep the stems consistent. A common limiter preserves their relative levels before the playback mixer adjusts them.
+
+The files use `lute-16` and the same four suffixes as the game songs. The controller plays the new piece **after song 13**, then proceeds to 14 and 15 so the closing scene still has its original ending. The extra song requires the Festival Lights manifest setting `festival_borrowed_stars` at 1. If that check fails, install the matching Festival Lights files and restart.
+
+[prepare-music.cjs](prepare-music.cjs) checks all 80 outputs and writes `setup.private.json`. Keep that receipt with `catalogue.private.json` and the WAVs. The older preview path in the renderer makes only a short solo clip. A legacy `lute-preview.wav` can appear when no full tracks load. The Festival requires all five parts for every song.
+
+## Playback and troubleshooting
+
+[catalogue.h](catalogue.h) discovers the lead tracks when the controller loads. Restart after installation. The Borrowed Stars appears only when all 15 original leads and its own five valid parts have been found. `festival_audio_ready` checks the accompanying files before taking the chair or summoning anyone. A partial set for the new song stops the show from starting. Prepare and install the full set again if that happens.
+
+[audio.c](audio.c) uses one XAudio2 engine with a lead voice and up to four accompaniment voices. The controller owns the song sequence. Solo playback can repeat, and the Festival advances through the full set. Each voice has a finite buffer. When a performer joins mid-song, the player starts that part at the current sample index of the lead. The accompaniment trim uses the lead and part levels. See `sof_audio_band_gain` for the precise calculation.
+
+- **Silence at the front row.** [audio_settings.c](audio_settings.c) reads the active Steam account’s saved settings. [content.c](../../content/content.c) accepts preferences versions 13 and 14. Saved Master, Effects and Instruments levels multiply the distance gain. Background Music is independent. If the profile cannot be read, playback cannot start. Missing listener or level data during a song mutes the current voices until it returns.
+- **Only the lute is audible.** Check that the other four performers have reached their marks, attached their instruments and remained in the act. An absent performer’s part has zero gain. Check the controller log for `Band joined`.
+- **Sound fades while walking.** All five voices share the lead chair as their origin. Festival gain is 0.30 through 3 m, 0.255 at 12 m and zero at 25 m. Ordinary solo gain is 0.30 through 2 m and zero at 15 m. Confirmed crowd reactions can briefly reduce Festival music by 24%. There is no directional panning, wall occlusion or multiplayer sharing.
+
+## Evidence and maintenance
+
+Earlier solo trials confirmed the seated lute pose, audible distance fade, two distinct tunes and a stop that left Valory seated. One early release cut off the sound about 20 ms after the request. That was an observation on the test machine. The [Living Village Guide](../../../Living%20Village%20Guide.md#use-the-players-saved-audio-levels) describes the later saved-level tests.
+
+On 1326332 the 75 game-derived outputs matched the earlier five-musician performance byte for byte. Repeated local renders of the five additional stems produced identical SHA-256 digests with Node.js 24.22.1. An isolated installer test upgraded a 75-file library using the restore step, verified the 80 installed files and restored the prior contents. These checks establish file consistency. An in-game listening test is needed to judge the mix.
+
+For local tests with PowerShell 7, Node.js 24 and Zig 0.15.2 on `PATH`, run from the source root.
+
+```powershell
+$env:SOF_ZIG = (Get-Command zig.exe -CommandType Application -ErrorAction Stop).Source
+& ./runtime/music/shared-source/check.ps1
+```
+
+[check.ps1](check.ps1) runs synthetic MIDI, rendering, resource decoding, installer recovery, world setup, audio and saved-level checks. It uses temporary fixtures, including a directory junction test. The optional `-SilentDevice` switch sends zero-valued PCM through the actual Windows audio device. Neither test mode plays a song.
+
+[stage-setup.cjs](stage-setup.cjs) stages the six setup scripts, their provenance and notices separately. The player download also contains the source and guide. See [PROVENANCE.md](PROVENANCE.md) for the music reader’s origins and distribution terms.

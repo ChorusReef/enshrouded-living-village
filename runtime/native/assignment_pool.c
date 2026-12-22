@@ -81,7 +81,8 @@ bool sof_pool_bind(SofAssignmentPool*p,SofAssignment*a,uint32_t entity,uint32_t 
 bool sof_assignment_at_bedtime(const SofAssignmentPool*p,const SofAssignment*a,double hour,double sleep,double wake){
  if(!sof_sleep_window(hour,sleep,wake))return false;
  bool valid=hour>=0&&hour<24&&sleep>=0&&sleep<24&&wake>=0&&wake<24&&sleep!=wake;
- return !(valid&&p->armed&&p->ignore_gathering_bedtime&&a&&a->gathering_member&&a->status==SOF_STATUS_HOLDING&&a->session==p->session);
+ return !(valid&&p->armed&&p->ignore_gathering_bedtime&&a&&a->gathering_member&&a->session==p->session&&
+          a->status>=SOF_STATUS_QUEUED&&a->status<=SOF_STATUS_HOLDING);
 }
 void sof_pool_observe(SofAssignmentPool*p,SofAssignment*a,uint32_t entity,uint32_t identity,uint64_t now,
                      bool valid,uint32_t target,uint8_t state,double sleep,double wake,double hour){

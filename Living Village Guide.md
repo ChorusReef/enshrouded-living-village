@@ -1,6 +1,6 @@
 # Living Village Guide
 
-**Living Village 1.0** uses the Only Staff Fans module to let a player use the Summoning Staff to seat a rescued resident,
+**Living Village 1.1** uses the Only Staff Fans module to let a player use the Summoning Staff to seat a rescued resident,
 save a table of guests and release them back to native routines. This guide follows
 one chair request from keypress to cleanup and one **Change Outfit** request
 from a conversation to the draw call. It also records how we tested Valory’s
@@ -14,12 +14,14 @@ lute, recovered residents stuck at beds and investigated native conversations.
 | Try the controls in a configured Local world | [Seat one resident](#give-the-player-a-simple-way-to-direct-residents), [switch seating layouts](#switching-seating-layouts) or [preview a gathering](#fill-a-banquet-without-assigning-each-chair) |
 | Add a choice to a resident's conversation | [Trace Change Outfit](#trace-change-outfit-from-talk-to-the-renderer) and [check the roster offline](#check-the-wardrobe-roster-offline) |
 | Help a resident step off a bed | [Observe a morning exit](#resident-bed-recovery-in-0220) and [test the recovery code](bed-recovery/Bed%20recovery.md) |
+| Create a custom resident with a signature outfit | [Whisper’s suit, material maps and saved equipment IDs](docs/wardrobe.md) |
+| Build a Festival | [Follow the playable show from the Musician’s Chair to the final bow](docs/festival.md) |
 | Try the cosmetic examples | [Resident wardrobe](docs/wardrobe.md) and [Festival timing and effects](docs/festival.md) |
 | Diagnose a refusal | [Chair range](#understand-the-seating-range), [reservation handoff](#release-the-chair-reservation-that-actually-blocks-the-gathering) and [native release checks](#explain-why-a-native-release-was-refused) |
 | Reuse one part in another mod | [Source and tests](#find-the-implementation), [dialogue example](#let-dialogue-and-new-characters-remain-separate) and [reuse terms](LICENSING.md) |
 | Check a claim against the experiment | [Evidence levels](#understand-what-has-actually-been-proved) and [dated results](#keep-the-discoveries-and-their-history) |
 
-**Build scope.** This repository contains source and research. Living Village 1.0.0 includes the 0.2.20 staff, wardrobe and bed modules. It
+**Build scope.** This repository contains source and research. Living Village 1.1.0 includes the Festival controller, Festival Lights, four Festival content patches, Whisper and her original artwork, the 0.2.20 wardrobe conversation patch and 0.2.20 bed recovery. It
 targets Windows Local worlds, game data **1326332** (Steam **27410447**) and
 standalone **EMF 0.6.25** with C API **49**. The previous **1317040** profile
 retains its own addresses for EMF 0.6.24. The [loader](runtime/native/staff_runtime.c)
@@ -1543,7 +1545,8 @@ local JSON, which contained background-mute and voice options. That was the
 wrong file for the saved volume sliders. The active Steam account's
 `userdata/<account>/1203620/remote/user_settings.json` contains `sound` values
 named `masterVolume`, `gameVolume` and `instrumentsVolume`, as well as the separate
-`musicVolume`. The checked preferences format is version 13.
+`musicVolume`. That trial used version 13 of the preferences format.
+The current [parser](runtime/content/content.c) accepts versions 13 and 14.
 
 The installed 0.2.8 runtime reads those first three values to scale Valory's owned audio:
 
@@ -1619,14 +1622,22 @@ IDs do not belong in a public package.
 
 The first audible shared source proved playback and release cutoff, but was too
 loud. We replaced it with an owned XAudio2 voice, leaving the system mixer alone.
-The current gain is 0.30 within two metres, fades with distance, and reaches
-silence at fifteen metres. It changes the existing voice's volume rather than
-restarting the tune as the player moves.
+Solo playback uses a gain of 0.30 within two metres and fades to silence at
+15 metres. The Festival uses a wider listening area. In `festival_distance_gain`
+the gain is 0.30 through three metres, 0.255 at 12 metres and zero at 25 metres.
+Both curves scale the existing voices as the listener moves. The saved volume
+levels above apply to both. Confirmed [audience reactions](docs/festival.md#make-a-second-voice-possible)
+can briefly lower Festival music by 24%.
 
 `runtime/controller.c` checks the performer in `music_performer()`, starts the
 source in `music_start()`, and enforces the lifecycle in `music_tick()`.
-`runtime/music/shared-source/audio.c` owns playback. The performer is currently
-fixed by `SOF_VALORY_ID`: first-release music is deliberately Valory only.
+[audio.c](runtime/music/shared-source/audio.c) owns playback. Valory remains
+the lead. A Festival can add four more voices. The controller checks each
+player’s mark, actor, prop and departure state before allowing that part
+into the mix. When a musician joins late, `sof_audio_band_gain` reads
+`SamplesPlayed` from the lead voice and sets `PlayBegin` on the accompaniment
+buffer to that sample offset. All five files use the same 48 kHz sample rate.
+That shared rate makes the offset meaningful.
 
 Playback stops on release, disarm, a session or held-seat change, or **Stop**.
 Bedtime normally ends playback. A guest already holding a gathering seat can
@@ -1641,16 +1652,22 @@ distance fading, two distinct tunes and an F8 Stop response of about 17 ms while
 Valory remained seated. These are observations from those trials, not guaranteed
 latencies on every computer.
 
-Fifteen full tune files were rendered locally from installed lute samples and
-note data. The renderer preserves notes and velocities but ignores the CC74
-timbre controls present in some tunes. Labels are neutral tune numbers, not
-verified localized song names. This is not bit-for-bit native engine playback.
+The early solo renderer prepared 15 tunes from the installed lute samples and
+note data. Living Village 1.1 adds flute, handpan, hand drum and harp to all
+15 tracks. The renderer preserves note timing and velocity but approximates
+release envelopes and skips some controls, including CC74 timbre. Numbered
+labels identify the tunes. Festival movement names describe the light show.
 
-**Limits:** shared solo-local sound, no demonstrated directional panning, wall
-occlusion, multiplayer replication, synchronized strumming or multiple musicians.
-Generated game-derived WAVs stay local and must not be bundled as original mod
-assets. The earlier development-only preparation route was replaced by the
-standalone candidate described below; wiring it into public installation remains.
+The sixteenth file number is an original composition. A [local synthesizer](runtime/music/shared-source/render-borrowed-stars.cjs)
+builds five independent mono parts from the same 60-second score. The controller
+plays it after tune 13, preserving the final pair of songs and the bow. A
+complete 75-file set still works. See [the Festival guide](docs/festival.md)
+for the timing, colour assignments, light budgets and stage coordinates.
+
+All five voices share one distance calculation at the lead chair. The mod
+provides no directional panning, wall occlusion, multiplayer replication or
+note-by-note synchronisation with hand animations. Keep generated game audio
+private. The public download includes the [preparation tools](runtime/music/shared-source/README.md).
 
 ### Prepare music without the development checkout
 
@@ -1659,8 +1676,9 @@ the separate dialogue project or requires its reflection cache and compiler.
 A narrow read-only decoder handles only the music resource types for the checked
 game-data build. The existing sampler/rendering behavior is preserved.
 
-From this repository’s root, use Node.js with Zstandard support and an
-installed copy of the supported game.
+For the player ZIP, follow [Your first Festival](START%20HERE.md#your-first-festival).
+The equivalent commands below run from the **source root**. Use Node.js 24
+with Zstandard support and an installed copy of the supported game.
 
 ```text
 node runtime/music/shared-source/prepare-music.cjs --game "<absolute Enshrouded folder>" --output "<absolute new private music folder>"
@@ -1668,21 +1686,21 @@ node runtime/music/shared-source/prepare-music.cjs --game "<absolute Enshrouded 
 
 Replace the placeholders with actual paths. Node 24.22.1 was used for this test.
 `--help` explains the arguments. The tool reads the installed game's two resource
-files and writes a new local folder. It validates all fifteen WAVs and their
+files and writes a new local folder. It validates all 80 WAVs and their
 hashes, refuses an existing output, and rejects destinations inside the game or
 saved-game folders, including a tested junction into the game directory.
 
-All fifteen outputs matched the retained working catalogue exactly. The same
-result was reproduced from an isolated setup bundle; its source manifest and
-canonical guide were checked. Artificial tests cover malformed resource tables,
+The November solo trial reproduced all 15 original files from an isolated
+setup bundle. For the Festival on game data 1326332, all 75 game-derived files
+matched the earlier five-musician performance byte for byte. Artificial tests cover malformed resource tables,
 unsupported versions, truncated data, invalid MIDI, bounded Zstandard expansion,
 cross-chunk resources and output protection. Neither check played sound or
 installed a new runtime. Identical files do not need another listening audition.
 
-The generated directory can become the mod's `music` directory through the
-separate installer below. Preparation itself does not perform installation, and
-the bundle is not the complete public mod release. The decoder refuses unknown game data versions;
-changing one version string is not sufficient support for a new layout.
+Keep this prepared directory outside the game. The separate installer below
+reads its receipts and copies only the verified WAVs. The decoder refuses
+unknown game data versions. New layouts require checking offsets and types
+as well as the version string.
 
 **Provenance correction:** an old research-reader comment called kfc-parser
 v0.2.0 MIT. The actual upstream
@@ -1693,10 +1711,18 @@ and combined setup program retain those terms. See the
 
 ### Install or remove music without replacing the rest of the mod
 
-The next step is changing only the files needed by playback. A separate
-`install-music.cjs` checks that Enshrouded and its server are closed and that the
-target is a recent `resident_controls` module. It verifies all fifteen prepared
-WAVs before changing anything and preserves previous versions in a local backup.
+With the controller installed, close Enshrouded and its server. Inspect the
+installation record first.
+
+```powershell
+node runtime/music/shared-source/install-music.cjs status --game "<absolute game folder>"
+```
+
+For a managed 15-file solo or 75-file band library, prepare the new folder
+first. Run **restore** before installing the 80-file Festival library.
+A fresh installation can go straight to **install**.
+The installer verifies the prepared WAVs and preserves previous files in a
+local backup. The status report alone reads the journal and file count.
 
 Choose **one** command. The first installs the prepared library. The second
 undoes a previous install. Both assume an existing module in the target game.
@@ -1706,7 +1732,8 @@ node runtime/music/shared-source/install-music.cjs install --game "<absolute gam
 node runtime/music/shared-source/install-music.cjs restore --game "<absolute game folder>"
 ```
 
-Only the fixed `lute-01.wav` through `lute-15.wav` files are managed. Other files,
+The fixed names are `lute-01.wav` through `lute-16.wav` and four files per tune
+with suffixes `-Flute`, `-Hangdrum`, `-DounDoun` and `-Harp` before `.wav`. Other files,
 resident assignments, the native DLL, the framework and saves are outside its
 write scope. A repeated identical install is a no-op. Restore puts previous
 bytes back, removes only verified files newly added by that install, and leaves
@@ -1719,9 +1746,9 @@ and cause refusal rather than being overwritten. Never put these game-derived
 backup files in a public package.
 
 Fake-game tests cover those transitions, including an interruption that prevents
-automatic rollback and a later explicit recovery. This is verified filesystem
-behavior, not an in-game acceptance result. The first full mod installer still
-needs world setup, dependency handling and final packaged tests.
+automatic rollback and a later explicit recovery. These tests verify the
+filesystem operations. The player ZIP includes separate world setup and music
+tools. Install standalone EMF with its content patcher and Lua Scripts first.
 
 ### Rehearse the downloaded package as a whole
 
@@ -2758,7 +2785,7 @@ It left the EMF core untouched.
 Use the [music scripts](#prepare-music-without-the-development-checkout)
 directly for a local installation. For distribution,
 [`stage-setup.cjs`](runtime/music/shared-source/stage-setup.cjs) now copies
-the six music tools and their notices to a new folder without the historical
+five setup scripts and their provenance record to a new folder without the historical
 packaging helpers. The player ZIP contains the whole source tree with this guide.
 
 **A useful failed packaging check:** the first isolated build found an omitted

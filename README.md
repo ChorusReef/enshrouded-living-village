@@ -1,20 +1,30 @@
-# Living Village 1.0
+# Living Village 1.1 · Festival
 
-**Use standalone [EMF 0.6.25](https://github.com/matenm/emf-enshrouded/releases/tag/v0.6.25) with its content patcher for Enshrouded 1326332.** Kiln is not required. This release was tested with standalone EMF on Windows x64 in private, offline Local worlds. You’ll also need Node.js 24 for setup.
+**Use standalone [EMF 0.6.25](https://github.com/matenm/emf-enshrouded/releases/tag/v0.6.25) with its content patcher and Lua Scripts for Enshrouded 1326332.** Kiln is not required. This build is for Windows x64 and private, offline Local worlds. You’ll also need Node.js 24 for setup.
 
 *An Enshrouded project for the community by Chorus Reef Productions*
 
-[Player download on GitHub](https://github.com/ChorusReef/enshrouded-living-village/releases/tag/v1.0.0) · [Nexus Mods](https://www.nexusmods.com/enshrouded/mods/395) · [Installation and rollback](START%20HERE.md) · [Living Village Guide](Living%20Village%20Guide.md)
+[Player download on GitHub](https://github.com/ChorusReef/enshrouded-living-village/releases/tag/v1.1.0) · [Nexus Mods](https://www.nexusmods.com/enshrouded/mods/395) · [Installation and rollback](START%20HERE.md) · [Living Village Guide](Living%20Village%20Guide.md)
+
+**Throw a Festival.** Craft a Musician’s Chair for one twig and place it under the open sky. Choose **F8 → Festival Show**. Valory leads a five-piece band through 16 songs. Chester sends a single wisp over the crowd. Nine colours answer him, and Mei-Yin joins in with fireworks. Watch the red dragon rise behind Chester during *Flaming Heartbeat*. It returns to duel the armoured eye in *The Borrowed Stars*. Stay for the last wisp and the gold crown with its white band, ruby and sapphires.
+
+[Set up the Festival](START%20HERE.md#your-first-festival) · [How the light show works](docs/festival.md)
+
+The 16-song concert has played through to the curtain call in game. The latest changes to stage direction and the wait for both conductors passed simulation. Audience cheers depend on which residents are free, especially at bedtime.
 
 Give your residents a place at the table. Use the Summoning Staff to seat them, save up to ten named arrangements and bring a gathering back for another evening. Let Valory play the lute, change a resident’s outfit or add optional ambient dialogue. Residents keep their homes and can return to their routines.
 
+**Meet Whisper.** Pick her on the Summoning Staff or [give her a name of your own](START%20HERE.md#meet-whisper). Her fitted charcoal-and-gold suit is part of her design. The [wardrobe guide](docs/wardrobe.md) shows how to build a look like hers using original textures and the game’s models.
+
+**Coming from 1.0?** The playable Festival starts with 1.1. Update in place and run the music setup below. Keep your world settings, arrangements, outfits and personal dialogue.
+
 ## Get started
 
-Download **Living-Village-1.0.0-Windows-1326332.zip**. The source archives are for developers. Close the game, back up your saves and mod folders, then follow **START HERE.md** in the player ZIP. For an upgrade, keep your world bindings, saved layouts and outfits. Living Village 1.0.0 bundles the tested 0.2.20 staff, wardrobe and bed modules. Seeing that component number in EMF is expected.
+Download **Living-Village-1.1.0-Windows-1326332.zip**. The source archives are for developers. Close the game, back up your saves and mod folders, then follow **START HERE.md** in the player ZIP. For an upgrade, keep your world bindings, saved layouts and outfits. The Festival needs all five parts for each song. Run the music setup even if you already have Valory’s solo tunes. Your own game supplies the music.
 
 Use the **standard in-game armour mannequin** in a configured offline Local world. Dress one free mannequin per resident and keep it within 48 m of them. Talk to the resident, choose **Change Outfit**, select the pieces and choose **Apply and close**. The real items stay on the mannequin. The resident gets the appearance only. You can leave chair controls off. Choose **Restore defaults** and apply before moving the stand or reusing it. The [wardrobe walkthrough](docs/wardrobe.md) lists all 13 residents, explains how to restore their original appearance and shows how the selection reaches the renderer.
 
-The [Festival lesson](docs/festival.md) explains the music clock, controlled reactions and cleanup. The playable Festival is retained separately.
+The [Festival lesson](docs/festival.md) explains the music clock, controlled reactions and cleanup. The [playable show](festival/) ships in the Windows ZIP. After setup, aim at the Musician’s Chair within six metres, press **F8** and choose **Festival Show**.
 
 ## Build it locally
 
@@ -24,7 +34,7 @@ Use Windows x64, PowerShell 7, Zig 0.15.2 and Node.js 24 with Zstandard support.
 ./build-candidate.ps1 -Compiler zig
 ```
 
-This runs offline checks and produces `build/candidate/verified-build.json` and three DLLs in the corresponding `staff`, `bed` and `dialogue` subdirectories. Pass the path to your Zig executable if needed. The silent audio check uses an actual Windows audio device playing zeros. No game files are required to compile or to run these tests. The optional music preparation step reads a compatible installation separately.
+This runs offline checks and produces `build/candidate/verified-build.json` and three DLLs in the corresponding `staff`, `bed` and `dialogue` subdirectories. Pass the path to your Zig executable if needed. The silent audio check uses an actual Windows audio device playing zeros. No game files are required to compile or to run these tests. The Festival music preparation step reads a compatible installation separately.
 
 The conversation choice also needs the [content patch](wardrobe-talk/mod/) and EMF's content patcher. The player ZIP pairs `mods/lv-wardrobe-talk/` at the game root with `emf/mods/resident_controls/`. Keep both from the same build. Dynamic NPC Dialogue is optional.
 
@@ -46,11 +56,11 @@ The seating changes passed offline controller and UI tests. The updated ambient 
 
 ## Build scope
 
-- **Living Village 1.0** targets Windows game data **1326332** (Steam **27410447**) with standalone [EMF 0.6.25](https://github.com/matenm/emf-enshrouded/releases/tag/v0.6.25), C API **49**. The [build guard](runtime/native/engine_build.h) checks the game number and SHA-256 digest. It also recognises **1317040** (Steam **27093864**) with [EMF 0.6.24](https://github.com/matenm/emf-enshrouded/releases/tag/v0.6.24). The two clients use separate native addresses.
+- **Living Village 1.1** targets Windows game data **1326332** (Steam **27410447**) with standalone [EMF 0.6.25](https://github.com/matenm/emf-enshrouded/releases/tag/v0.6.25), C API **49**. The [build guard](runtime/native/engine_build.h) checks the game number and SHA-256 digest. It also recognises **1317040** (Steam **27093864**) with [EMF 0.6.24](https://github.com/matenm/emf-enshrouded/releases/tag/v0.6.24). The two clients use separate native addresses.
 - **Dynamic NPC Dialogue runtime 0.3.1** uses EMF C API **14 or later** with the **0.3.0** EML-compatible content patcher. This optional module also recognises **1287369** and **1314962**. Those earlier targets apply only to ambient dialogue.
 - Earlier research also covered Kiln-hosted configurations. This release targets standalone EMF and offline Local sessions. Later builds, multiplayer and dedicated servers are outside its scope.
 
-The repository contains original source, selected tests and documentation. Game assets, saves and generated music stay outside the distribution. The optional music tools read your own installation. See [LICENSING.md](LICENSING.md) for reuse terms and upstream exceptions.
+The repository contains original source, selected tests and documentation. Game assets, saves and generated music stay outside the distribution. The music tools read your own installation. See [LICENSING.md](LICENSING.md) for reuse terms and upstream exceptions.
 
 For a walkthrough of the code, open the [Living Village Guide](Living%20Village%20Guide.md). It covers successful experiments, mistakes and the limits of the evidence. We welcome bug reports and technical corrections in [GitHub Issues](https://github.com/ChorusReef/enshrouded-living-village/issues).
 

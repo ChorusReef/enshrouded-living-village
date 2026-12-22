@@ -22,6 +22,16 @@ These 13 residents have compatible bodies and equipment records on game data 132
 
 Seven other modular residents have weaker evidence for equipment storage. Eight have dedicated bodies. This release leaves both groups alone. A compatible body does not guarantee a clean fit with every hat or hairstyle.
 
+**Whisper is an extra resident with a fixed outfit.** Equip the Summoning Staff, select **Whisper** by name and place her in your base. Her staff icon uses Hannah's portrait. She has her own identity and needs no mannequin. You won't see **Change Outfit** in her conversation.
+
+### Give Whisper a name
+
+1. Close the game. In the game's `mods/lv-whisper/` folder, create a plain UTF-8 text file named `name.txt` beside `mod.json`.
+2. Put just the name on one line, for example **Lyra**. Use 1–32 characters without markup or braces. Save the file and restart the game.
+3. Look for that name on the Summoning Staff and in her conversation heading in English. If she already lives in your village, leave her in place. Her identity, suit and saved equipment stay the same.
+
+The name applies to every world on this installation using the included Whisper patch. To go back to **Whisper**, move `name.txt` out of the folder with the game closed and restart. A blank or invalid file also restores the default. Keep a copy of your file when upgrading.
+
 ## Try the Jester Hat
 
 1. Follow [the installation steps](../START%20HERE.md) for a private offline Local world. Leave the chair controls off. Place a normal armour mannequin near Hannah Reed and put the Jester Hat on it using the game's inventory screen.
@@ -113,6 +123,29 @@ If there is no `.v2` file, the controller can read an earlier `.v1` file. Only a
 The host recognises a display by pose and position, including the exact truncation the game uses when saving. The client handles its lower position precision separately after entity matching. Two displays at merely similar positions must never count as a match. A replacement of the same pose at the exact stored position does count as the same wardrobe.
 
 For an offline exercise, set only bit 0 and compare every byte of the copied and original selections outside bytes 0–7. Repeat for all 31 non-empty masks. Change the actor ID, then change the world session. Both changes must prevent projection. For a reload test preserve the link file, give the display and actor new entity numbers and re-resolve them from their durable identities. Try a second matching actor and require an ambiguous match to suspend the preview.
+
+## How Whisper's fitted suit works
+
+In [Whisper's Lua patch](../festival/mods/lv-whisper/src/mod.lua), `display_name` supplies text for two localisation keys. The staff item, resident record and dialogue heading share the key ending in `3a04`. The summon description uses `3a11`. Keep these keys and the actor, staff and preset IDs fixed when changing the text.
+
+Follow `sections` in the same file. The patch makes local copies of six fitted models covering the collar, chest, waist, hips and legs. Each copy points to one new material. The installed game supplies the geometry, skeleton and animation. Chorus Reef drew the charcoal and gold pattern, baked it onto the fitted surfaces and derived the raised trim from the pattern. The [CC0 artwork](../festival/mods/lv-whisper/assets) contains four maps and their small streaming tails. The maps control colour, surface relief, material properties and tint.
+
+Two details matter when you try this yourself.
+
+1. **Give the game a lower-body item.** An empty slot can bring back starter trousers. Whisper's leggings use the fitted hip model and hide the matching body section so the game draws it once. Sage gloves and Rogue boots complete the outfit.
+2. **Test an already placed resident.** A saved inventory can keep earlier item IDs even after you change the preset. The `legacy` loop maps four earlier Whisper items to the current appearance. Keep those IDs stable and give each item a matching UI texture. The staff needs the texture when it opens the menu.
+
+### Try a glove colour variant
+
+In a separate test copy, edit the existing `dye.color0` assignment in `lv-whisper/src/mod.lua`. Keep the assignment before the `legacy` loop so both versions of the gloves receive it. These values switch the two accent channels to white while retaining the dark centre channel.
+
+```lua
+local dye = gloves.itemColorCombinationSetup
+assert(dye.isSet, 'Sage glove dye unavailable')
+dye.color0, dye.color1, dye.color2 = 4294967295, 4280952102, 4294967295
+```
+
+Run the content patch again with just one copy of Whisper installed. **Offline check on 1326332.** We read the patched data back and confirmed both Whisper glove IDs received the new values. The original Sage gloves stayed unchanged. The result under in-game lighting still needs a visual check.
 
 ## What the checks establish
 

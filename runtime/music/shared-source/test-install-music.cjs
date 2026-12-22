@@ -120,6 +120,112 @@ fixture(f => {
   assert.equal(fs.readFileSync(path.join(f.music, NAMES[4]), 'utf8'), 'concurrent user file');
   assert.equal(json(path.join(f.mod, JOURNAL)).state, 'Prepared');
 });
+// Upgrade a managed solo catalogue, roll back a failure on the last backing
+// part, then restore a successful five-musician install over an existing file.
+fixture(f => {
+  const { backing } = require('./render-game-lute.cjs');
+  assert.equal(backing.length, 60);
+  assert.equal(installMusic(f.options, closed).files, 15);
+  const parts = backing.map(file => {
+    fs.copyFileSync(path.join(f.source, NAMES[0]), path.join(f.source, file));
+    return { ...f.songs[0], file };
+  });
+  const metadata = path.join(f.source, 'catalogue.private.json');
+  const writeParts = rows => fs.writeFileSync(metadata, JSON.stringify({ ...json(metadata), backing: rows }));
+  fs.writeFileSync(path.join(f.source, 'setup.private.json'), JSON.stringify({complete:true, backingFiles:60}));
+  writeParts(parts.slice(1));
+  assert.throws(() => installMusic(f.options, closed), /Incomplete Festival/);
+  writeParts(parts);
+  assert.throws(() => installMusic(f.options, closed), /restore it/);
+  assert.equal(restoreMusic(f.options, closed).files, 15);
+  fs.mkdirSync(f.music);
+  const original = path.join(f.music, backing[0]);
+  fs.writeFileSync(original, 'old part');
+  assert.throws(() => installMusic(f.options, closed, i => { if (i === 74) throw Error('last part'); }), /last part/);
+  assert.deepEqual(fs.readdirSync(f.music), [backing[0]]);
+  assert.equal(fs.readFileSync(original, 'utf8'), 'old part');
+  assert.equal(installMusic(f.options, closed).files, 75);
+  assert.equal(installMusic(f.options, closed).state, 'Already installed');
+  for (const row of [...f.songs, ...parts]) assert.equal(hashFile(path.join(f.music, row.file)), row.sha256);
+  assert.equal(restoreMusic(f.options, closed).files, 75);
+  assert.equal(restoreMusic(f.options, closed).state, 'Already restored');
+  assert.deepEqual(fs.readdirSync(f.music), [backing[0]]);
+  assert.equal(fs.readFileSync(original, 'utf8'), 'old part');
+});
+// A v2 record must still restore its original 75 files after v3 ships.
+// Exercise both a partial copy and an interrupted recovery of the new set.
+fixture(f => {
+  const { backing } = require('./render-game-lute.cjs');
+  const stars = require('./render-borrowed-stars.cjs');
+  const parts = backing.map(file => {
+    fs.copyFileSync(path.join(f.source, NAMES[0]), path.join(f.source, file));
+    return { ...f.songs[0], file };
+  });
+  const stamp = path.join(f.source, 'setup.private.json'), cat = path.join(f.source, 'catalogue.private.json');
+  function write(songs, backing) {
+    fs.writeFileSync(stamp, JSON.stringify({complete:true, songs:songs.length, backingFiles:backing.length}));
+    fs.writeFileSync(cat, JSON.stringify({gameVersion:SUPPORTED_VERSION, songs, backing}));
+  }
+  const journal = path.join(f.mod, JOURNAL);
+  write(f.songs, parts);
+  fs.mkdirSync(f.music);
+  const old = path.join(f.music, stars.names[4]);
+  fs.writeFileSync(old,'a pre-existing player file');
+  assert.equal(installMusic(f.options, closed).files, 75);
+  assert.equal(json(journal).version,2);
+  const wave = Buffer.alloc(44+96000*60);
+  fs.readFileSync(path.join(f.source, NAMES[0])).copy(wave);
+  wave.writeUInt32LE(wave.length-8,4);wave.writeUInt32LE(wave.length-44,40);
+  const [lead,...voices]=stars.names.map((file,index) => {
+    wave.writeInt16LE(index+1,46);
+    fs.writeFileSync(path.join(f.source,file),wave);
+    return {file,durationMs:60000,sha256:sha(wave)};
+  });
+  const songs=[...f.songs,lead], band=[...parts,...voices];
+  write(songs,band);
+  assert.throws(() => installMusic(f.options, closed), /restore it/);
+  assert.equal(restoreMusic(f.options, closed).files,75);
+  assert.deepEqual(fs.readdirSync(f.music),[stars.names[4]]);
+  write(songs,band.slice(0,-1));
+  assert.throws(() => installMusic(f.options,closed), /Incomplete Festival/);
+  write(songs,[...band.slice(0,-1),voices[0]]);
+  assert.throws(() => installMusic(f.options,closed), /repeated prepared tune/);
+  write([...f.songs,voices[3]],[...band.slice(0,-1),lead]);
+  assert.throws(() => installMusic(f.options,closed), /lead and backing/);
+  // Even a matching receipt and hash cannot authorize a rounded-up 59999.98ms song.
+  const finalFile=path.join(f.source,voices[3].file);
+  const truncated=Buffer.from(wave.subarray(0,-2));
+  truncated.writeUInt32LE(truncated.length-8,4);truncated.writeUInt32LE(truncated.length-44,40);
+  fs.writeFileSync(finalFile,truncated);
+  write(songs,[...band.slice(0,-1),{...voices[3],sha256:sha(truncated)}]);
+  assert.throws(() => installMusic(f.options,closed), /full synthesized song/);
+  write(songs,band);
+  assert.throws(() => installMusic(f.options,closed), /hash mismatch/);
+  fs.writeFileSync(finalFile,wave);
+  assert.throws(() => installMusic(f.options,closed,i => { if(i===79) throw Error('last original part'); }),
+    /last original part/);
+  assert.equal(json(journal).state,'Restored');
+  assert.equal(fs.readFileSync(old,'utf8'),'a pre-existing player file');
+  let locked=false;
+  assert.throws(() => installMusic(f.options,() => { if(locked) throw Error('game running'); }, i => {
+    if(i===78) { locked=true;throw Error('copy interruption'); }
+  }), /recovery pending/);
+  assert.equal(json(journal).version,3);
+  assert.equal(json(journal).state,'Prepared');
+  assert.throws(() => installMusic(f.options,closed), /needs recovery/);
+  assert.equal(restoreMusic(f.options,closed).files,80);
+  assert.deepEqual(fs.readdirSync(f.music),[stars.names[4]]);
+  assert.equal(installMusic(f.options,closed).files,80);
+  assert.equal(installMusic(f.options,closed).state,'Already installed');
+  for (const row of [...songs,...band]) assert.equal(hashFile(path.join(f.music,row.file)),row.sha256);
+  fs.writeFileSync(old,'later player change');
+  assert.throws(() => restoreMusic(f.options,closed), /Music changed/);
+  assert.equal(fs.readFileSync(old,'utf8'),'later player change');
+  fs.copyFileSync(finalFile,old);
+  assert.equal(restoreMusic(f.options,closed).files,80);
+  assert.deepEqual(fs.readdirSync(f.music),[stars.names[4]]);
+  assert.equal(fs.readFileSync(old,'utf8'),'a pre-existing player file');
+});
 assert.equal(parseArguments(['install', '--source', 'S', '--game', 'G']).options.source, 'S');
 assert.equal(parseArguments(['restore', '--game', 'G']).action, 'restore');
 assert(parseArguments(['--help']).help);

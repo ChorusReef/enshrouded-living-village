@@ -16,24 +16,27 @@ function stageSetup(destination) {
     files.push({ path: path.relative(destination, file).replaceAll('\\', '/'), bytes: bytes.length,
       sha256: crypto.createHash('sha256').update(bytes).digest('hex') });
   }
-  for (const name of ['prepare-music.cjs', 'render-game-lute.cjs', 'game-music-reader.cjs', 'install-music.cjs', 'configure-world.cjs', 'PROVENANCE.md']) {
+  for (const name of ['prepare-music.cjs', 'render-game-lute.cjs', 'render-borrowed-stars.cjs', 'game-music-reader.cjs', 'install-music.cjs', 'configure-world.cjs', 'PROVENANCE.md']) {
     const target = path.join(tools, name);
     fs.copyFileSync(path.join(__dirname, name), target, fs.constants.COPYFILE_EXCL);record(target);
   }
   const readme = path.join(destination, 'README.txt');
   fs.writeFileSync(readme,
-    'Only Staff Fans - local music preparation\n\n' +
+    'Living Village - local Festival music preparation\n\n' +
     'This folder only prepares music for an existing installation.\n' +
     'Use Node.js 24 with Zstandard support.\n\n' +
     'Run these commands from this folder.\n' +
     'node music-setup/prepare-music.cjs --game "<your Enshrouded folder>" --output "<new private music folder>"\n\n' +
     'Use absolute paths. The output folder must be new and outside the game and saves.\n' +
-    'Preparation validates fifteen lute tunes without playback or installation.\n' +
-    'With the resident_controls mod installed and Enshrouded closed, install the prepared files:\n' +
+    'Preparation reads fifteen game tunes and synthesizes The Borrowed Stars locally.\n' +
+    'It validates all 80 files without playback or installation. Allow several minutes.\n' +
+    'Close Enshrouded and its server before installing or restoring music.\n' +
+    'If the previous set was installed with this tool, restore it first using the command below.\n' +
+    'Install the newly prepared set after installing resident_controls.\n' +
     'node music-setup/install-music.cjs install --game "<game folder>" --source "<prepared music folder>"\n' +
-    'Restore the previous library with:\n' +
+    'To restore the previous library, run this command.\n' +
     'node music-setup/install-music.cjs restore --game "<game folder>"\n\n' +
-    'Installation changes only the fixed lute files and its own backups/record.\n' +
+    'Installation changes only the fixed band files and its own backups/record.\n' +
     'Restore preserves edited files by refusing a mismatch. Backups are retained.\n' +
     'For resident_controls 0.2.0+, configure a Local world with the game closed:\n' +
     'node music-setup/configure-world.cjs --game "<game folder>" --slot 8 --name "My village"\n' +

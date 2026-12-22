@@ -29,7 +29,7 @@ static unsigned checks;
 #define CHAIR_C 203u
 #define WORLD ((EmfWorld*)(uintptr_t)0x1234)
 
-typedef struct {uint32_t entity;uint8_t setup[SOF_CHAIR_TEMPLATE_SIZE],transform[SOF_CURRENT_TRANSFORM_SIZE],dynamic[SOF_CHAIR_DYNAMIC_SIZE];} MockChair;
+typedef struct {uint32_t entity;int64_t stamp;uint8_t setup[SOF_CHAIR_TEMPLATE_SIZE],transform[SOF_CURRENT_TRANSFORM_SIZE],dynamic[SOF_CHAIR_DYNAMIC_SIZE];} MockChair;
 static struct {
  EmfApi api;
  unsigned rename_slot;bool rename_save,rename_cancelled;
@@ -38,7 +38,12 @@ static struct {
  MockChair chairs[4];size_t chair_count;
  uint8_t player_transform[56],header[28];
  uint8_t guest_transform[56],guest_home[48],guest_state[136],guest_common[1688],guest_identity[456];
+ uint8_t guest_dialog[96],guest_group[168];
+ SofFestivalMark last_mark;
+ EmfTeleport last_turn;
+ unsigned turns,finishes;
  bool guest_snapshot_available;
+ bool barrel_alive,barrel_foreign;uint8_t barrel_effect[20],barrel_tag;unsigned barrel_spawns,barrel_shots,barrel_confetti,barrel_removals;
  unsigned guest_moves;
  SofGuestMove last_guest_move;
  bool aiming,confirm_auto,f8,menu_letter,menu_control,menu_alt;
@@ -58,8 +63,15 @@ static struct {
  unsigned seat_calls,release_calls,arm_calls,select_calls,authorize_calls,header_reads,fail_seat_call,extra_enumerations;
  uint32_t authorized_session;uint16_t authorized_slot;bool authorized_value;
  unsigned window_opens,window_updates,window_closes;
+ uint32_t marked_chair;
  unsigned audio_duration,audio_plays,audio_stops,audio_gain_updates;bool audio_ok,audio_gain_ok,audio_active,player_position_missing;float audio_gain;
- unsigned song_durations[15];wchar_t last_audio_path[260];
+ unsigned song_durations[15],stars_ms[5];wchar_t last_audio_path[260];
+ unsigned stem_checks;
+ bool missing_stem,refuse_cue;
+ int64_t festival_version,stars_version;
+ uint32_t festival_tick;
+ char festival_message[65];
+ unsigned song_cues,stop_cues,bow_cues;
  SofAudioLevels audio_levels;bool audio_settings_ok;
  char last_log[512],last_reply[512],directory[MAX_PATH];
 } mock;
@@ -114,6 +126,7 @@ static int mock_prompt_poll(unsigned*slot,char name[SOF_UI_PRESET_NAME_BYTES]){
 #define sof_preset_dialog_active mock_prompt_active
 #define sof_preset_dialog_cancel mock_prompt_cancel
 #define sof_preset_dialog_poll mock_prompt_poll
+#define SOF_AUDIENCE_MOCK 1
 #include "../controller.c"
 #undef sof_world_load
 #undef sof_world_verify_header
@@ -135,15 +148,29 @@ static uint8_t mock_world_kind(EmfWorld*w){CHECK(w==WORLD);return EMF_WORLD_SERV
 static int64_t mock_ecs_time(EmfWorld*w){CHECK(w==WORLD);return mock.ecs_now;}
 static void *mock_component(EmfWorld *w,uint32_t hash,uint32_t entity,uint64_t *size){
  CHECK(w==WORLD);*size=0;if(entity==PLAYER&&hash==SOF_CURRENT_TRANSFORM_HASH){if(mock.player_position_missing)return NULL;*size=56;return mock.player_transform;}
+ if(entity==6029&&hash==0x6f47ade9u){*size=sizeof mock.guest_group;return mock.guest_group;}
+ if(entity==7001&&mock.barrel_alive){
+  if(hash==0x84b628aeu){*size=20;return mock.barrel_effect;}
+  if(hash==1105623274u&&!mock.barrel_foreign){*size=1;return &mock.barrel_tag;}
+  if(hash==SOF_CURRENT_TRANSFORM_HASH){*size=56;return mock.player_transform;}
+ }
  if(entity==ENTITY_A&&mock.guest_snapshot_available){
   if(hash==SOF_CURRENT_TRANSFORM_HASH){*size=sizeof mock.guest_transform;return mock.guest_transform;}
   if(hash==SOF_NPC_SAVED_HASH){*size=sizeof mock.guest_home;return mock.guest_home;}
   if(hash==SOF_NPC_DYNAMIC_HASH){*size=sizeof mock.guest_state;return mock.guest_state;}
   if(hash==SOF_NPC_COMMON_HASH){*size=sizeof mock.guest_common;return mock.guest_common;}
+  if(hash==645485508u){*size=sizeof mock.guest_dialog;return mock.guest_dialog;}
  }
- MockChair *c=mock_chair(entity);if(!c)return NULL;if(hash==SOF_CURRENT_TRANSFORM_HASH){*size=56;return c->transform;}if(hash==SOF_CHAIR_DYNAMIC_HASH){*size=SOF_CHAIR_DYNAMIC_SIZE;return c->dynamic;}return NULL;
+ MockChair *c=mock_chair(entity);if(!c)return NULL;
+ if(hash==1480156067u&&c->stamp){*size=sizeof c->stamp;return &c->stamp;}
+ if(hash==SOF_CURRENT_TRANSFORM_HASH){*size=56;return c->transform;}if(hash==SOF_CHAIR_DYNAMIC_HASH){*size=SOF_CHAIR_DYNAMIC_SIZE;return c->dynamic;}return NULL;
 }
-static void *mock_template(EmfWorld *w,uint32_t hash,uint32_t entity,uint64_t *size){CHECK(w==WORLD);*size=0;MockChair *c=mock_chair(entity);if(c&&hash==SOF_CHAIR_TEMPLATE_HASH){*size=68;return c->setup;}if(entity==ENTITY_A&&hash==SOF_NPC_TEMPLATE_HASH&&mock.guest_snapshot_available){*size=sizeof mock.guest_identity;return mock.guest_identity;}return NULL;}
+static void *mock_template(EmfWorld *w,uint32_t hash,uint32_t entity,uint64_t *size){CHECK(w==WORLD);*size=0;MockChair *c=mock_chair(entity);
+ if(c&&entity==mock.marked_chair&&hash==1507595773u){
+  static uint8_t tag[]={0xd6,0x04,0x7c,0x03,0xf8,0x6e,0x97,0x4e,0x95,0xb9,0x64,0xe0,0x5e,0x23,0x6a,0x04};
+  *size=sizeof tag;return tag;
+ }
+ if(c&&hash==SOF_CHAIR_TEMPLATE_HASH){*size=68;return c->setup;}if(entity==ENTITY_A&&hash==SOF_NPC_TEMPLATE_HASH&&mock.guest_snapshot_available){*size=sizeof mock.guest_identity;return mock.guest_identity;}return NULL;}
 static void mock_each(EmfWorld *w,EmfEntityCallback cb,void *user){CHECK(w==WORLD);mock.entity_scans++;for(size_t i=0;i<mock.chair_count;i++)cb(mock.chairs[i].entity,user);for(unsigned i=0;i<mock.extra_enumerations;i++)cb(CHAIR_A,user);}
 static bool mock_register(const char *name,const char *help,EmfCommandCallback cb,void *user){(void)name;(void)help;(void)cb;(void)user;return true;}
 static EmfWindowDef opened_window;
@@ -155,12 +182,27 @@ static bool mock_hud(const char *id,const char *text,uint32_t place,uint32_t rgb
 const EmfApi *sof_native_api(void){return &mock.api;}
 void sof_native_authorize(uint32_t session,uint16_t slot,bool allowed){mock.authorize_calls++;mock.authorized_session=session;mock.authorized_slot=slot;mock.authorized_value=allowed;mock.authorized=allowed&&session==mock.pool.session&&slot==mock.pool.slot&&slot>0&&slot<=255;if(mock.authorized)mock.pool.bound_slot=slot;if(!mock.authorized){mock.pool.armed=false;sof_pool_release_all(&mock.pool);}}
 void sof_native_gathering_bedtime(bool ignore){mock.pool.ignore_gathering_bedtime=ignore;}
-void sof_native_mark_gathering(uint32_t npc,uint32_t chair,uint64_t origin){
- SofAssignment*a=sof_pool_find(&mock.pool,npc);if(a&&a->request.chair==chair&&a->origin_tag==origin)a->gathering_member=true;
+void sof_native_mark_gathering(uint32_t npc,uint32_t chair,uint64_t origin,bool invite_from_bed){
+ SofAssignment*a=sof_pool_find(&mock.pool,npc);if(a&&a->request.chair==chair&&a->origin_tag==origin){a->gathering_member=true;a->invite_from_bed=invite_from_bed;}
 }
 bool sof_native_arm(bool on){mock.arm_calls++;if(on&&(!mock.authorized||mock.pool.slot!=mock.pool.bound_slot||!mock.pool.slot||mock.pool.slot>255||!mock.pool.session))return false;if(!on)sof_pool_release_all(&mock.pool);mock.pool.armed=on;return true;}
 bool sof_native_select(uint32_t npc){mock.select_calls++;if(!mock.authorized||!sof_pool_allowed(&mock.pool)||(npc!=NPC_A&&npc!=NPC_B))return false;return true;}
 bool sof_native_seat_tagged(uint32_t npc,uint32_t chair,uint64_t tag,unsigned recall_metres){mock.seat_calls++;if(mock.seat_calls==mock.fail_seat_call||!mock.authorized)return false;return sof_pool_request_tagged(&mock.pool,npc,chair,mock.now,tag,recall_metres)==SOF_POOL_OK;}
+bool sof_native_audience_seat(uint32_t npc,uint32_t actor,uint32_t chair,uint64_t tag,unsigned range,bool overnight){
+ if(!sof_native_seat_tagged(npc,chair,tag,range))return false;
+ sof_native_mark_gathering(npc,chair,tag,overnight);
+ sof_pool_find(&mock.pool,npc)->audience_actor=actor;
+ return true;
+}
+void sof_native_festival_mark(const SofFestivalMark*mark){
+ mock.last_mark=mark?*mark:(SofFestivalMark){0};
+ if(mark&&mark->prepare)mock.finishes++;
+}
+bool sof_native_stage_seat(uint32_t npc,uint32_t actor,uint32_t chair,uint64_t tag,unsigned range){
+ if(!sof_native_seat_tagged(npc,chair,tag,range))return false;
+ sof_pool_find(&mock.pool,npc)->stage_actor=actor;
+ return true;
+}
 bool sof_native_seat(uint32_t npc,uint32_t chair){return sof_native_seat_tagged(npc,chair,0,0);}
 bool sof_native_move_guest(const SofGuestMove*move){mock.last_guest_move=*move;mock.guest_moves++;return true;}
 void sof_native_end_visit(uint32_t npc){CHECK(npc==NPC_A);}
@@ -186,10 +228,34 @@ const char *sof_native_failure_reason(uint32_t reason){(void)reason;return "Nati
 size_t sof_native_resident_count(void){return 2;}
 uint32_t sof_native_resident_id(size_t i){return i==0?NPC_A:i==1?NPC_B:0;}
 const char *sof_native_resident_name(uint32_t npc){return npc==NPC_A?"Gabrielle Fairburn":npc==NPC_B?"Emily Fray":npc==SOF_VALORY_ID?"Valory":"unknown";}
-unsigned sof_audio_preview_duration_ms(const wchar_t*path){CHECK(path&&*path);unsigned id=0;const wchar_t*name=wcsrchr(path,L'\\');if(name&&swscanf(name,L"\\lute-%u.wav",&id)==1&&id>=1&&id<=15)return mock.song_durations[id-1];return name&&!wcscmp(name,L"\\lute-preview.wav")?mock.audio_duration:0;}
+SofAudioPartState sof_audio_part_state(const wchar_t*path,unsigned duration_ms){
+ static const wchar_t*const names[]={L"lute-16.wav",L"lute-16-Flute.wav",L"lute-16-Hangdrum.wav",
+                                     L"lute-16-DounDoun.wav",L"lute-16-Harp.wav"};
+ const wchar_t*name=wcsrchr(path,L'\\');
+ CHECK(name&&duration_ms==60000);
+ for(unsigned i=0;i<5;i++)if(!wcscmp(name+1,names[i]))
+  return !mock.stars_ms[i]?SOF_PART_MISSING:mock.stars_ms[i]==duration_ms?SOF_PART_READY:SOF_PART_INVALID;
+ CHECK(false);return SOF_PART_INVALID;
+}
+unsigned sof_audio_preview_duration_ms(const wchar_t*path){
+ CHECK(path&&*path);
+ unsigned id=0;const wchar_t*name=wcsrchr(path,L'\\');
+ if(name&&!wcscmp(name,L"\\lute-16.wav"))return mock.stars_ms[0];
+ if(name&&swscanf(name,L"\\lute-%u",&id)==1&&id>=1&&id<=15){
+  if(name[8]==L'-'){
+   static const wchar_t*const ends[]={L"-Flute.wav",L"-Hangdrum.wav",L"-DounDoun.wav",L"-Harp.wav"};
+   unsigned slot=0;while(slot<4&&wcscmp(name+8,ends[slot]))slot++;
+   CHECK(slot<4);mock.stem_checks++;
+   if(mock.missing_stem&&id==15&&slot==3)return 0;
+  }
+  return mock.song_durations[id-1];
+ }
+ return name&&!wcscmp(name,L"\\lute-preview.wav")?mock.audio_duration:0;
+}
 bool sof_audio_settings_current(uint64_t now,bool force,SofAudioLevels*out){(void)now;(void)force;*out=mock.audio_settings_ok?mock.audio_levels:(SofAudioLevels){0};return mock.audio_settings_ok;}
 bool sof_audio_preview_play(const wchar_t*path,float gain){CHECK(path&&*path&&isfinite(gain)&&gain>=0&&gain<=.30f);mock.audio_plays++;mock.audio_gain=gain;mock.audio_active=mock.audio_ok;wcscpy(mock.last_audio_path,path);return mock.audio_ok;}
 bool sof_audio_preview_set_gain(float gain){CHECK(isfinite(gain)&&gain>=0&&gain<=.30f);mock.audio_gain_updates++;if(!mock.audio_gain_ok)return false;mock.audio_gain=gain;return true;}
+bool sof_audio_band_gain(unsigned slot,const wchar_t*path,float gain){CHECK(slot<4&&path&&gain>=0);return true;}
 uint32_t sof_audio_preview_error(void){return 0x80004005u;}
 void sof_audio_preview_stop(void){if(mock.audio_active)mock.audio_stops++;mock.audio_active=false;}
 
@@ -739,7 +805,7 @@ static void test_native_fault_closes_controls(void){
  ctl.routines=true;ctl.content.schedule_enabled=true;
  SofUiRequest request={.action=SOF_UI_SCENE_RECALL,.key="banquet"};CHECK(dispatch(WORLD,&request,NULL));CHECK(ctl.pending==1);
  uint64_t epoch=ctl.ui_epoch;mock.authorized=false;mock.pool.armed=false;
- sof_native_external_fault(0xe1234567u,"resident scan");
+ sof_native_external_fault(WORLD,0xe1234567u,"resident scan");
  CHECK(!ctl.bound&&!ctl.routines&&!ctl.content.schedule_enabled&&!ctl.pending&&!sof_ui_is_open());
  CHECK(!ctl.recall.active&&mock.cancel_departure_calls==1);
  CHECK(ctl.ui_epoch!=epoch&&strstr(ctl.status,"resident scan"));
@@ -751,11 +817,131 @@ static void music_fixture(void){
  reset();mock.residents[1].npc_id=SOF_VALORY_ID;snprintf(mock.residents[1].name,sizeof mock.residents[1].name,"Valory");
  held(SOF_VALORY_ID,CHAIR_B,0);clear_call_counts();
 }
+static unsigned party_placements;
+static uint32_t mock_party_prop(EmfWorld*w,const uint8_t*guid,double x,double y,double z){
+ CHECK(w==WORLD&&isfinite(x)&&isfinite(y)&&isfinite(z));
+ CHECK(fabs(x)<=3&&fabs(z)<=3&&fabs(y-.15)<.001);
+ unsigned first=(party_placements%2)*2;
+ CHECK(!memcmp(guid,party_props[first],16)||!memcmp(guid,party_props[first+1],16));
+ return 6000+(++party_placements);
+}
+static uint32_t spawn_test_barrel(EmfWorld*w,const uint8_t*guid,double x,double y,double z,const EmfComponentInit*parts,uint32_t count){
+ CHECK(w==WORLD&&!memcmp(guid,red_barrel,16)&&isfinite(x)&&isfinite(y)&&isfinite(z));
+ CHECK(count==1&&parts->hash==1105623274u&&parts->size==1);
+ memcpy(mock.barrel_effect,barrel_destroy_effect,16);
+ mock.barrel_spawns++;mock.barrel_alive=true;return 7001;
+}
+static uint32_t launch_test_firework(EmfWorld*w,const uint8_t*guid,double x,double y,double z){
+ CHECK(w==WORLD&&x==0&&fabs(y-1.05)<.001&&z==0);
+ if(!memcmp(guid,party_props[2],16)||!memcmp(guid,party_props[3],16)){
+  CHECK(!memcmp(guid,party_props[2+mock.barrel_confetti%2],16));
+  return 9000+(++mock.barrel_confetti);
+ }
+ CHECK(!memcmp(guid,party_props[0],16)||!memcmp(guid,party_props[1],16));
+ return 8000+(++mock.barrel_shots);
+}
+static bool destroy_test_barrel(EmfWorld*w,uint32_t id){
+ CHECK(w==WORLD&&id==7001&&mock.barrel_alive);mock.barrel_alive=false;mock.barrel_removals++;return true;
+}
+static uint32_t check_test_site(EmfWorld*w,const EmfPathQuery*q,EmfPathCallback cb,void*user){
+ CHECK(w==WORLD&&q->width>=.5f&&q->height==2&&cb==barrel_site_result&&!user);return 17;
+}
+static unsigned show_spawns;
+static uint32_t test_show_spawn(EmfWorld*w,const uint8_t*guid,double x,double y,double z){
+ CHECK(w==WORLD&&isfinite(x)&&isfinite(y)&&isfinite(z));
+ bool known=false;for(size_t i=0;i<sizeof show_effects/sizeof show_effects[0];i++)if(!memcmp(guid,show_effects[i],16))known=true;
+ CHECK(known);return 9000+(++show_spawns);
+}
+static bool stage_test_wall(EmfWorld*w,const float from[3],const float to[3],EmfBlockInfo*out){
+ CHECK(w==WORLD&&from[1]>to[1]);
+ if(from[0]>2)return false;
+ out->kind=EMF_BLOCK_BUILDING;out->y=10.25f;return true;
+}
+static bool stage_test_clearance(EmfWorld*w,float x,float y,float z,EmfBlockInfo*out){
+ (void)x;CHECK(w==WORLD&&y>10.5f);
+ out->kind=z<0?EMF_BLOCK_BUILDING:EMF_BLOCK_EMPTY;return true;
+}
+static void test_overnight_and_show(void){
+ reset();mock.api.find_wall=stage_test_wall;mock.api.block_at=stage_test_clearance;
+ double floor_y=0;
+ CHECK(festival_floor(WORLD,1,0,10.5,&floor_y)&&floor_y==10.5);
+ CHECK(!festival_floor(WORLD,3,0,10.5,&floor_y)); /* Over the edge of the stage. */
+ CHECK(!festival_floor(WORLD,1,-1,10.5,&floor_y)); /* Occupied voxel above the support. */
+ reset();mock.guest_snapshot_available=true;memcpy(mock.guest_identity,&(uint32_t){NPC_A},4);
+ CHECK(band_member(1)==3865858997u&&band_member(3)==1551167056u&&floor_part(2797365275u)<0);
+ CHECK(floor_part(band_member(0))<0&&floor_part(band_member(4))==3);
+ float normal[]={22,6},reverse[]={6,22};memcpy(mock.guest_common+80,normal,8);
+ PartyGuest guest={.actor=ENTITY_A,.npc=NPC_A};
+ party_sleep_hours(WORLD,&guest,23,true);CHECK(guest.hours_changed&&!memcmp(mock.guest_common+80,reverse,8));
+ party_sleep_hours(WORLD,&guest,3,true);CHECK(guest.hours_changed);
+ party_sleep_hours(WORLD,&guest,6,true);CHECK(!guest.hours_changed&&!memcmp(mock.guest_common+80,normal,8));
+ party_sleep_hours(WORLD,&guest,23,true);party_sleep_hours(WORLD,&guest,23,false);CHECK(!memcmp(mock.guest_common+80,normal,8));
+ party_sleep_hours(WORLD,&guest,23,true);mock.guest_common[80]^=1;party_sleep_hours(WORLD,&guest,23,false);
+ CHECK(guest.hours_superseded&&memcmp(mock.guest_common+80,normal,8));
+ mock.api.spawn=test_show_spawn;show_spawns=0;
+ for(unsigned ms=0;ms<=70000;ms+=250){
+  unsigned before=show_spawns;grand_show_tick(WORLD,&ctl.party,(SofPoint){0},ms);
+  if(ms>56500&&ms<58000)CHECK(before==show_spawns);
+ }
+ unsigned expected=0;for(size_t i=0;i<sizeof grand_celebration/sizeof grand_celebration[0];i++)expected+=grand_celebration[i].count;
+ CHECK(show_spawns==expected);CHECK(ctl.party.intensity==BARREL_OFF);
+}
+static void test_party_barrel(void){
+ test_overnight_and_show();
+ reset();mock.api.spawn_ex=spawn_test_barrel;mock.api.spawn=launch_test_firework;mock.api.destroy=destroy_test_barrel;
+ Intent start={.action=SOF_UI_PARTY_START,.session=mock.pool.session};
+ execute(WORLD,&start);CHECK(ctl.party.directed);
+ uint64_t first=ctl.party.next_cue;mock.api.path_find=check_test_site;
+ barrel_tick(WORLD,mock.now);CHECK(ctl.party.site_query==17&&!mock.barrel_spawns);
+ EmfPathResult route={.size=sizeof route,.status=EMF_PATH_FOUND,.reaches=1,.count=1};
+ EmfPathPoint point={.x=3};
+ barrel_site_result(WORLD,18,&route,&point,NULL);CHECK(!ctl.party.site_ready);
+ barrel_site_result(WORLD,17,NULL,NULL,NULL);CHECK(!ctl.party.site_ready&&!ctl.party.site_query);
+ barrel_tick(WORLD,mock.now+1000);barrel_site_result(WORLD,17,&route,&point,NULL);
+ barrel_tick(WORLD,mock.now+1250);CHECK(mock.barrel_spawns==1);
+ CHECK(ctl.party.intensity==BARREL_CONFETTI);
+ barrel_tick(WORLD,first-1);CHECK(!mock.barrel_confetti&&!mock.barrel_shots);
+ barrel_tick(WORLD,first);barrel_tick(WORLD,first+29999);CHECK(mock.barrel_confetti==1&&!mock.barrel_shots);
+ barrel_tick(WORLD,first+30000);CHECK(mock.barrel_confetti==2&&!mock.barrel_shots&&mock.barrel_spawns==1);
+ choose_barrel_intensity(WORLD,3,(void*)(uintptr_t)7001);
+ uint64_t finale=ctl.party.next_cue;
+ barrel_tick(WORLD,finale);barrel_tick(WORLD,finale+3999);
+ CHECK(mock.barrel_shots==1&&mock.barrel_confetti==3);
+ barrel_tick(WORLD,finale+4000);CHECK(mock.barrel_shots==2&&mock.barrel_confetti==3);
+ choose_barrel_intensity(WORLD,BARREL_CONFETTI,(void*)(uintptr_t)7001);
+ barrel_tick(WORLD,ctl.party.next_cue);CHECK(mock.barrel_shots==2&&mock.barrel_confetti==4);
+ choose_barrel_intensity(WORLD,0,(void*)(uintptr_t)7001);
+ barrel_tick(WORLD,finale+60000);CHECK(mock.barrel_shots==2&&mock.barrel_confetti==4);
+ mock.barrel_foreign=true;CHECK(!own_barrel(WORLD,7001));mock.barrel_foreign=false;
+ mock.barrel_effect[0]^=1;CHECK(!own_barrel(WORLD,7001));mock.barrel_effect[0]^=1;
+ end_party(WORLD);CHECK(!ctl.party.active&&!mock.barrel_alive&&mock.barrel_removals==1);
+ party_tick(WORLD,sof_native_status(),first+60000);CHECK(mock.barrel_shots==2&&mock.barrel_confetti==4&&mock.barrel_spawns==1);
+}
+static void test_party(void){
+ reset();sof_native_arm(false);mock.api.spawn=mock_party_prop;party_placements=0;
+ Intent start={.action=SOF_UI_BANQUET,.session=mock.pool.session};
+ mock.residents[1].npc_id=SOF_VALORY_ID;
+ execute(WORLD,&start);
+ CHECK(ctl.party.active&&mock.pool.armed&&ctl.party.count==2&&mock.seat_calls==2);
+ CHECK(ctl.content.scene_count==0&&!ctl.auto_aim&&!ctl.auto_pending);
+ execute(WORLD,&start);CHECK(mock.seat_calls==2);
+ party_tick(WORLD,sof_native_status(),mock.now);CHECK(!party_placements&&!mock.audio_plays);
+ promote(NPC_A);promote(SOF_VALORY_ID);
+ for(unsigned i=0;i<6;i++){mock.now+=2000;party_tick(WORLD,sof_native_status(),mock.now);}
+ CHECK(party_placements==4&&mock.audio_plays==1);
+ end_party(WORLD);CHECK(!ctl.party.active&&mock.release_calls==2&&!ctl.music.active);
+ end_party(WORLD);CHECK(mock.release_calls==2);
+ reset();held(NPC_A,CHAIR_A,71);clear_call_counts();execute(WORLD,&start);
+ CHECK(ctl.party.active);end_party(WORLD);CHECK(sof_pool_find(&mock.pool,NPC_A)->status==SOF_STATUS_HOLDING);
+ reset();mock.chair_count=0;sof_native_arm(false);execute(WORLD,&start);
+ CHECK(!ctl.party.active&&!mock.pool.armed&&!mock.seat_calls);
+ reset();execute(WORLD,&start);CHECK(ctl.party.active);sof_native_external_load();CHECK(!ctl.party.active);
+}
 static void music_start_request(void){Intent i={.action=SOF_ACTION_MUSIC_START,.session=mock.pool.session};execute(WORLD,&i);}
 static void test_gathering_bedtime(void){
  music_fixture();held(NPC_A,CHAIR_A,0);
  wchar_t path[SOF_WORLD_PATH];CHECK(bedtime_path(path));
- DeleteFileW(path);load_gathering_bedtime();CHECK(!ctl.ignore_bedtimes);
+ DeleteFileW(path);load_gathering_bedtime();CHECK(ctl.ignore_bedtimes);
  Intent toggle={.action=SOF_UI_GATHERING_BEDTIME,.session=mock.pool.session,.enabled=true};
  execute(WORLD,&toggle);CHECK(ctl.ignore_bedtimes&&mock.pool.ignore_gathering_bedtime);
  ctl.ignore_bedtimes=false;load_gathering_bedtime();CHECK(ctl.ignore_bedtimes);
@@ -770,9 +956,516 @@ static void test_gathering_bedtime(void){
  CHECK(sof_assignment_at_bedtime(&mock.pool,bard,NAN,22,6));
  sof_pool_release_all(&mock.pool);music_tick(WORLD,sof_native_status(),mock.now);
  CHECK(!bard->gathering_member&&!ctl.music.active);
- toggle.enabled=false;execute(WORLD,&toggle);CHECK(!ctl.ignore_bedtimes);CHECK(DeleteFileW(path));
+ toggle.enabled=false;execute(WORLD,&toggle);load_gathering_bedtime();CHECK(!ctl.ignore_bedtimes);CHECK(DeleteFileW(path));
+}
+static bool occupied_floor_spot(EmfWorld*w,float x,float y,float z,EmfBlockInfo*block){
+ (void)w;(void)x;(void)z;
+ block->kind=y>.8f?EMF_BLOCK_BUILDING:EMF_BLOCK_EMPTY;return true;
+}
+static void test_musician_chair(void){
+ music_fixture();
+ Intent play={.action=SOF_UI_CHAIR_SOLO,.target=CHAIR_B,.session=mock.pool.session};
+ CHECK(!find_musician_chair(WORLD));execute(WORLD,&play);CHECK(!ctl.solo_pending);
+ mock.marked_chair=CHAIR_B;CHECK(find_musician_chair(WORLD)==CHAIR_B);
+ set_position(mock.player_transform,20,0,0);execute(WORLD,&play);CHECK(!ctl.solo_pending&&!find_musician_chair(WORLD));
+ set_position(mock.player_transform,0,0,0);execute(WORLD,&play);CHECK(ctl.solo_pending==CHAIR_B);
+ sof_native_external_tick(WORLD);CHECK(ctl.music.active&&ctl.solo_playing==CHAIR_B&&mock.audio_plays==1);
+ mock.now=ctl.music.deadline;sof_native_external_tick(WORLD);CHECK(ctl.music.active&&mock.audio_plays==2);
+ music_user_stop();CHECK(!ctl.music.active&&!ctl.solo_playing&&!ctl.solo_pending);
+ SofUiRequest invite={.action=SOF_UI_INVITE_BAND,.chair_entity=CHAIR_B,.key=ctl.songs.songs[0].id};
+ CHECK(dispatch(WORLD,&invite,NULL)&&ctl.pending==1&&ctl.intents[0].target==CHAIR_B);
+ execute(WORLD,&ctl.intents[0]);ctl.pending=0;
+ CHECK(ctl.party.active&&ctl.party.band_only&&ctl.party.musician_chair==CHAIR_B);
+ CHECK(ctl.party.count==1&&ctl.party.guests[0].npc==SOF_VALORY_ID);
+ SofPoint spots[SOF_BAND_COUNT-1];
+ for(unsigned i=0;i<SOF_BAND_COUNT-1;i++){
+  float yaw;
+  CHECK(musician_spot(WORLD,band_member(i+1),&spots[i],&yaw));
+  CHECK(yaw*floor_parts[i].across<0&&fabs(yaw)<45);
+  float rotated[4]={0,0.70710678f,0,0.70710678f};
+  memcpy(mock_chair(CHAIR_B)->transform+24,rotated,sizeof rotated);
+  SofPoint rotated_spot;float turned;
+  CHECK(musician_spot(WORLD,band_member(i+1),&rotated_spot,&turned));
+  CHECK(fabs(turned-yaw-90)<0.01);
+  set_position(mock_chair(CHAIR_B)->transform,3,0,0);
+  for(unsigned j=0;j<i;j++)CHECK(sof_distance_squared(spots[i],spots[j])>2.25);
+ }
+ party_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(ctl.music.active&&!ctl.party.barrel&&!ctl.party.site_query);
+ music_user_stop();party_tick(WORLD,sof_native_status(),mock.now+500);
+ CHECK(!ctl.party.active&&!ctl.music.active);
+ mock.residents[0].npc_id=band_member(3);ctl.guest_list_valid=false;
+ mock.api.block_at=occupied_floor_spot;
+ CHECK(dispatch(WORLD,&invite,NULL));execute(WORLD,&ctl.intents[0]);ctl.pending=0;
+ CHECK(!ctl.party.active&&!ctl.recall.active&&strstr(ctl.status,"Not enough room"));
+ mock.api.block_at=NULL;
+ CHECK(dispatch(WORLD,&invite,NULL));execute(WORLD,&ctl.intents[0]);ctl.pending=0;
+ CHECK(ctl.party.count==2&&ctl.party.guests[0].npc==band_member(3));
+ end_party(WORLD);
+ reset();mock.residents[1].npc_id=SOF_VALORY_ID;mock.marked_chair=CHAIR_B;mock.residents[0].npc_id=band_member(3);
+ set_owner(CHAIR_B,ENTITY_A);
+ start_party(WORLD,sof_native_status(),NULL,true,CHAIR_B);
+ CHECK(ctl.recall.active&&mock.departure_calls==1&&mock.departures[0]==band_member(3));
+ CHECK(mock.departure_chairs[0]==CHAIR_B&&!mock.seat_calls);
+ set_owner(CHAIR_B,0);mock.now+=500;
+ recall_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(!ctl.recall.active&&mock.seat_calls==1);
+ end_party(WORLD);
+ reset();mock.residents[1].npc_id=SOF_VALORY_ID;mock.marked_chair=CHAIR_B;set_owner(CHAIR_B,ENTITY_A);
+ start_party(WORLD,sof_native_status(),NULL,true,CHAIR_B);
+ CHECK(!ctl.party.active&&!mock.departure_calls&&!mock.seat_calls);
+
+}
+static int64_t score_version(const char*mod,const char*key,int64_t fallback){
+ if(!strcmp(key,"festival_borrowed_stars")){
+  CHECK(!strcmp(mod,"band_reference"));
+  return mock.stars_version?mock.stars_version:fallback;
+ }
+ CHECK(!strcmp(mod,"band_reference")&&!strcmp(key,"festival_score_version"));
+ return mock.festival_version?mock.festival_version:fallback;
+}
+static uint32_t festival_world_tick(EmfWorld*w){
+ CHECK(w==WORLD);
+ return mock.festival_tick;
+}
+static bool save_cue(const char*mod,const char*key,const char*value){
+ CHECK(!strcmp(mod,"band_reference")&&!strcmp(key,"festival_cue"));
+ if(mock.refuse_cue)return false;
+ CHECK(strlen(value)<sizeof mock.festival_message);
+ strcpy(mock.festival_message,value);
+ if(*value){
+  if(!strcmp(value,"17 202 0 0 0"))mock.stop_cues++;
+  else if(strstr(value," 0 5600 15 2 "))mock.bow_cues++;
+  else mock.song_cues++;
+ }
+ return true;
+}
+static uint32_t read_cue(const char*mod,const char*key,char*value,uint32_t size){
+ CHECK(!strcmp(mod,"band_reference")&&!strcmp(key,"festival_cue"));
+ snprintf(value,size,"%s",mock.festival_message);
+ return (uint32_t)strlen(mock.festival_message);
+}
+static void festival_setup(void){
+ music_fixture();
+ for(unsigned i=0;i<15;i++)mock.song_durations[i]=30000;
+ sof_music_catalogue_load(&ctl.songs,L"private");
+ mock.marked_chair=CHAIR_B;
+ mock.festival_version=2;
+ mock.api.setting_int=score_version;
+ mock.api.setting_text=read_cue;
+ mock.api.setting_set=save_cue;
+ mock.api.spawn=test_show_spawn;
+ show_spawns=0;
+}
+static void request_festival(void){
+ Intent start={.action=SOF_UI_FESTIVAL_SHOW,.target=CHAIR_B,.session=mock.pool.session};
+ execute(WORLD,&start);
+}
+static void stars_setup(void){
+ festival_setup();
+ mock.stars_version=1;
+ for(unsigned i=0;i<5;i++)mock.stars_ms[i]=60000;
+ sof_music_catalogue_load(&ctl.songs,L"private");
+ CHECK(ctl.songs.count==16&&!strcmp(ctl.songs.songs[15].title,"The Borrowed Stars"));
+ CHECK(!strcmp(sof_music_song(&ctl.songs,NULL)->id,"lute-09"));
+}
+static void test_borrowed_stars(void){
+ /* A stale lead, orphaned stem or wrong-length part is not a legacy install. */
+ for(unsigned i=0;i<5;i++){
+  for(unsigned pass=0;pass<3;pass++){
+   stars_setup();
+   if(!pass)mock.stars_ms[i]=0;
+   else if(pass==1)mock.stars_ms[i]=59999;
+   else for(unsigned j=0;j<5;j++)if(j!=i)mock.stars_ms[j]=0;
+   sof_music_catalogue_load(&ctl.songs,L"private");
+   CHECK(ctl.songs.count==15&&!sof_music_song(&ctl.songs,"lute-16"));
+   request_festival();
+   CHECK(!ctl.party.active&&!mock.seat_calls&&!mock.audio_plays&&strstr(ctl.status,"music is incomplete"));
+  }
+ }
+ stars_setup();mock.song_durations[1]=0;sof_music_catalogue_load(&ctl.songs,L"private");
+ request_festival();
+ CHECK(ctl.songs.count==14&&!ctl.party.active&&!mock.seat_calls);
+ stars_setup();mock.stars_ms[3]=0;request_festival();
+ CHECK(!ctl.party.active&&!mock.seat_calls&&strstr(ctl.status,"music is incomplete"));
+ stars_setup();mock.stars_version=0;request_festival();
+ CHECK(!ctl.party.active&&!mock.seat_calls&&strstr(ctl.status,"Borrowed Stars"));
+ /* A clocked run keeps the original choreography IDs, with the new
+  * movement in act two. Final applause and bow still belong to the Crown. */
+ stars_setup();request_festival();
+ CHECK(ctl.party.active&&ctl.party.festival_act==1&&mock.stem_checks==60);
+ mock.now=ctl.party.festival_ready_deadline;
+ ctl.party.center.y=10.5;
+ mock.api.find_wall=stage_test_wall;
+ mock.api.block_at=stage_test_clearance;
+ mock.api.world_tick=festival_world_tick;mock.festival_tick=1000;
+ static const unsigned order[]={1,2,3,4,5,6,7,8,9,10,11,12,13,16,14,15};
+ unsigned start=1000;
+ for(unsigned i=0;i<16;i++){
+  unsigned track=order[i],duration=track==16?60000:30000;
+  if(i)mock.festival_tick+=15;
+  party_tick(WORLD,sof_native_status(),mock.now);
+  CHECK(ctl.music.active&&ctl.party.owns_music&&mock.song_cues==i+1&&mock.audio_plays==i+1);
+  CHECK(ctl.music.song==&ctl.songs.songs[track-1]&&ctl.music.start_tick==start);
+  CHECK(ctl.music.deadline==mock.now+duration);
+  char expected[65];
+  snprintf(expected,sizeof expected,"17 202 %u %u %u 2 %u",track<=3?1:track==15?3:2,duration,track,start);
+  CHECK(!strcmp(mock.festival_message,expected));
+  if(track==15){ctl.party.audience.active=true;ctl.party.audience.count=1;}
+  mock.now=ctl.music.deadline;
+  start+=duration*60/1000;mock.festival_tick=start;
+  music_tick(WORLD,sof_native_status(),mock.now);
+ }
+ CHECK(!ctl.music.active&&ctl.party.festival_bow&&mock.bow_cues==1&&!mock.stop_cues);
+ CHECK(!strcmp(mock.festival_message,"17 202 0 5600 15 2 31600"));
+ CHECK(ctl.party.audience.tail==mock.now+6000);
+ mock.now+=6000;party_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(!ctl.party.active&&mock.stop_cues==1&&mock.audio_plays==16);
+ /* A file replaced after preflight must not play against a stale cue. */
+ stars_setup();request_festival();mock.now=ctl.party.festival_ready_deadline;
+ party_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(ctl.music.active);
+ ctl.music.song=&ctl.songs.songs[12];ctl.party.festival_act=2;
+ mock.stars_ms[0]=59000;mock.now=ctl.music.deadline;music_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(!ctl.music.active&&!ctl.party.festival_act&&mock.audio_plays==1&&!mock.bow_cues&&mock.stop_cues==1);
+ puts("PASS: The Borrowed Stars, five-part preflight, Lua capability, 13-16-14-15 cues, single bow and clean stop");
+}
+static void festival_fixture(void){
+ festival_setup();
+ request_festival();
+ CHECK(ctl.party.active&&ctl.party.festival_act==1&&mock.stem_checks==60);
+ mock.now=ctl.party.festival_ready_deadline;
+ /* Synthetic ground on one side of the chair is clear for legacy launches. */
+ ctl.party.center.y=10.5;
+ mock.api.find_wall=stage_test_wall;
+ mock.api.block_at=stage_test_clearance;
+}
+static bool unused_audience_teleport(EmfWorld*w,const EmfTeleport*q){
+ (void)w;(void)q;CHECK(false);return false;
+}
+static bool capture_turn(EmfWorld*w,const EmfTeleport*q){
+ CHECK(w==WORLD&&q->flags==EMF_TELEPORT_FACE_YAW&&q->entity==ENTITY_A&&q->user&&q->cb);
+ mock.last_turn=*q;mock.turns++;return true;
+}
+static void turn_result(unsigned flags){
+ EmfTeleportResult result={.size=sizeof result,.entity=ENTITY_A,.status=EMF_TELEPORT_MOVED,.flags=flags|EMF_TELEPORT_LAST};
+ mock.last_turn.cb(WORLD,&result,mock.last_turn.user);
+}
+static void face_tick(unsigned ms){
+ mock.now+=ms;
+ CHECK(audience_tick(WORLD,sof_native_status(),mock.now,NULL,0));
+}
+static FestivalTrip*face_setup(void){
+ reset();
+ mock.api.teleport=capture_turn;mock.api.find_wall=stage_test_wall;mock.api.block_at=stage_test_clearance;
+ ctl.party.band_only=ctl.ignore_bedtimes=ctl.guest_list_valid=ctl.guests.all=true;
+ ctl.party.center=(SofPoint){1,10.5,2};
+ set_position(mock.player_transform,1,10.5,13);
+ set_position(mock.guest_transform,1,10.55,8);
+ mock.guest_snapshot_available=true;
+ memcpy(mock.guest_identity,&(uint32_t){NPC_A},4);
+ memcpy(mock.guest_transform+24,(float[]){0,0,0,1},16);
+ memcpy(mock.guest_home,(float[]){40,10,30},12);mock.guest_home[12]=1;
+ memcpy(mock.guest_common+80,(float[]){22,6},8);
+ mock.guest_state[0]=3;mock.guest_state[121]=1;
+ SofResidentView*r=&mock.residents[0];r->x=1;r->y=10.55;r->z=8;
+ FestivalAudience*a=&ctl.party.audience;
+ *a=(FestivalAudience){.active=true,.count=1,.admit_after=UINT64_MAX,.scan_after=UINT64_MAX,.choose_after=UINT64_MAX};
+ a->guest[0]=(PartyGuest){.actor=ENTITY_A,.npc=NPC_A};
+ FestivalTrip*t=travel_register(WORLD,&a->guest[0],false);CHECK(t&&t->stationary);
+ t->arrived=t->away=true;t->attempts=1;
+ memcpy(t->mark.point,(float[]){1,10.5f,8},12);
+ return t;
+}
+static void test_festival_facing(void){
+ FestivalTrip*t=face_setup();
+ /* A glance or an interrupted check does not start a move. */
+ face_tick(0);CHECK(!mock.turns&&t->turned);
+ memcpy(mock.guest_transform+24,(float[]){0,1,0,0},16);
+ face_tick(2200);CHECK(!mock.turns&&!t->turned);
+ memcpy(mock.guest_transform+24,(float[]){0,0,0,1},16);
+ face_tick(2200);mock.guest_dialog[8]=1;face_tick(2200);
+ CHECK(!mock.turns&&!t->turned);mock.guest_dialog[8]=0;
+ for(unsigned i=1;i<=5;i++){
+  face_tick(2200);CHECK(mock.turns==i-1);
+  face_tick(2200);CHECK(mock.turns==i&&t->token);
+  CHECK(fabs(mock.last_turn.yaw_deg-180)<.01&&mock.last_turn.x==1&&fabs(mock.last_turn.y-10.55)<1e-8&&mock.last_turn.z==8);
+  face_tick(1000);CHECK(mock.turns==i);
+  turn_result(i==1?EMF_TELEPORT_OFF_TARGET:0);
+  CHECK(t->arrived&&t->away&&!t->token&&t->attempts==1&&t->yaw==0&&t->origin.x==40);
+  memcpy(mock.guest_transform+24,(float[]){0,1,0,0},16);
+  face_tick(8200);CHECK(!t->corrections);
+  memcpy(mock.guest_transform+24,(float[]){0,0,0,1},16);
+ }
+ /* Persistent resistance backs off but cannot exhaust a lifetime quota. */
+ for(unsigned i=0;i<5;i++){
+  face_tick(2200);face_tick(2200);CHECK(mock.turns==6+i);
+  turn_result(0);
+  uint64_t wait=t->look_after-mock.now;
+  CHECK(wait==(8000u<<(i>3?3:i)));
+  face_tick((unsigned)wait-1000);CHECK(mock.turns==6+i&&!t->turned);
+ }
+ /* Observe the chair from the side as well as along the world Z axis. */
+ ctl.party.center=(SofPoint){7,10.5,8};face_tick(2200);face_tick(2200);
+ CHECK(mock.turns==11&&fabs(mock.last_turn.yaw_deg-90)<.01);
+ turn_result(0);
+ t=face_setup();set_position(mock.player_transform,1,10.5,8.5);
+ face_tick(0);face_tick(2200);CHECK(!mock.turns);
+ set_position(mock.player_transform,1,10.5,13);
+ mock.residents[0].x=2;face_tick(2200);face_tick(2200);CHECK(!mock.turns);
+ mock.residents[0].x=1;mock.guest_home[0]^=1;
+ face_tick(2200);face_tick(2200);CHECK(!mock.turns);
+ /* A clock jump can leave a bed approach even after gathering. Only a
+  * deferred sleep window and the exact own-bed task allow a worker request. */
+ t=face_setup();face_tick(0);
+ CHECK(!memcmp(mock.guest_common+80,(float[]){23.999998f,0},8));
+ set_hour(23);mock.guest_state[0]=6;mock.guest_state[2]=5;
+ memcpy(mock.guest_common+64,&(uint32_t){75},4);
+ memcpy(mock.guest_common+72,&(uint32_t){76},4);
+ face_tick(2200);CHECK(!mock.finishes);
+ memcpy(mock.guest_common+64,&(uint32_t){76},4);
+ mock.guest_state[8]=4;face_tick(2200);CHECK(!mock.finishes);
+ mock.guest_state[8]=0;mock.guest_dialog[73]=1;face_tick(2200);CHECK(!mock.finishes);
+ mock.guest_dialog[73]=0;face_tick(2200);
+ CHECK(mock.finishes==1&&mock.last_mark.prepare&&mock.last_mark.state==6&&mock.last_mark.decision==5);
+ CHECK(mock.last_mark.target==76&&mock.last_mark.range==0&&!memcmp(mock.last_mark.point,t->mark.point,12));
+ CHECK(!mock.turns&&!t->mark.prepare);
+ face_tick(2200);CHECK(mock.finishes==1&&!mock.last_mark.prepare&&!mock.turns);
+ /* Simulate native completion. Wait for two fresh, idle observations. */
+ memset(mock.guest_common+64,0,4);mock.guest_state[0]=3;mock.guest_state[2]=0;
+ face_tick(2200);CHECK(!mock.turns);face_tick(2200);CHECK(mock.turns==1);turn_result(0);
+ audience_end(WORLD);travel_end(WORLD);
+ CHECK(!memcmp(mock.guest_common+80,(float[]){22,6},8)&&!mock.last_mark.actor);
+ CHECK(!memcmp(mock.guest_home,(float[]){40,10,30},12));
+ t=face_setup();ctl.ignore_bedtimes=false;
+ mock.guest_state[0]=13;mock.guest_state[2]=5;
+ memcpy(mock.guest_common+64,&(uint32_t){76},4);
+ memcpy(mock.guest_common+72,&(uint32_t){76},4);
+ face_tick(0);face_tick(2200);CHECK(!mock.turns&&!mock.finishes&&!ctl.party.audience.guest[0].hours_changed);
+ ctl.ignore_bedtimes=true;face_tick(2200);CHECK(mock.finishes==1);
+ memcpy(mock.guest_common+80,(float[]){21,5},8);
+ face_tick(22000);CHECK(mock.finishes==1&&ctl.party.audience.guest[0].hours_superseded);
+ audience_end(WORLD);CHECK(!memcmp(mock.guest_common+80,(float[]){21,5},8));
+ puts("Festival facing: repeat turns, backoff, chair direction, task guards and overnight restoration passed.");
+}
+static FestivalTrip*stage_identity(uint32_t npc,bool conductor){
+ FestivalTrip*t=face_setup();
+ mock.residents[0].npc_id=npc;
+ memcpy(mock.guest_identity,&npc,4);t->mark.npc=npc;t->quiet=true;
+ if(conductor){
+  ctl.party.audience.count=0;
+  ctl.party.musician_chair=CHAIR_A;
+  ctl.party.center=(SofPoint){1,10.5,10};
+  set_position(mock.chairs[0].transform,1,10.5,10);
+ }else ctl.party.audience.guest[0].npc=npc;
+ return t;
+}
+static void test_festival_principals(void){
+ /* The chair faces -Z with Chester on a fallback row in front. Turning
+  * toward the chair instead would produce exactly the opposite heading. */
+ FestivalTrip*t=stage_identity(1640210983u,true);
+ memcpy(mock.chairs[0].transform+24,(float[]){0,1,0,0},16);
+ face_tick(0);CHECK(ctl.travel.conducting==1&&t->turned&&!mock.turns);
+ face_tick(2200);CHECK(mock.turns==1&&fabs(fabs(mock.last_turn.yaw_deg)-180)<.01);
+ turn_result(0);CHECK(t->arrived&&t->attempts==1&&t->origin.x==40);
+ memcpy(mock.guest_transform+24,(float[]){0,1,0,0},16);
+ face_tick(8200);CHECK(!t->corrections);
+ t=stage_identity(2797365275u,true);
+ memcpy(mock.chairs[0].transform+24,(float[]){0,.70710678f,0,.70710678f},16);
+ mock.guest_dialog[8]=1;face_tick(0);face_tick(2200);CHECK(!mock.turns);
+ mock.guest_dialog[8]=0;face_tick(2200);face_tick(2200);
+ CHECK(mock.turns==1&&fabs(mock.last_turn.yaw_deg-90)<.01);
+ turn_result(0);travel_end(WORLD);
+ CHECK(!memcmp(mock.guest_common+80,(float[]){22,6},8));
+ /* Replay Alden's observed targetless search with retained social fields.
+  * Real group membership, a conversation, a sequence and movement veto it. */
+ t=stage_identity(757847452u,false);
+ mock.guest_state[0]=5;mock.guest_state[2]=3;mock.guest_state[12]=2;
+ memcpy(mock.guest_state+8,&(uint32_t){6029},4);
+ memcpy(mock.guest_group+40,&(uint32_t){ENTITY_A},4);
+ face_tick(0);face_tick(2200);CHECK(!t->turned&&!mock.turns);
+ memset(mock.guest_group,0,sizeof mock.guest_group);mock.guest_dialog[8]=1;
+ face_tick(2200);face_tick(2200);CHECK(!t->turned&&!mock.turns);
+ mock.guest_dialog[8]=0;mock.guest_state[121]=0;
+ face_tick(2200);face_tick(2200);CHECK(!mock.turns&&!t->turned);
+ mock.guest_state[121]=1;mock.guest_common[1675]=1;
+ face_tick(2200);face_tick(2200);CHECK(!mock.turns&&!t->turned);
+ mock.guest_common[1675]=0;face_tick(2200);CHECK(t->turned);
+ set_position(mock.guest_transform,1.12,10.55,8);
+ face_tick(2200);CHECK(!mock.turns&&t->turned);
+ face_tick(2200);CHECK(mock.turns==1&&!mock.finishes&&fabs(mock.last_turn.x-1.12)<1e-8);
+ turn_result(0);CHECK(t->attempts==1&&mock.guest_state[12]==2&&sof_reaction_id(mock.guest_state+8)==6029);
+ /* A foreign target is never a reason to turn. A paused approach to
+  * one's own bed can turn under borrowed hours without finishing a task. */
+ t=stage_identity(757847452u,false);
+ mock.guest_state[0]=6;mock.guest_state[2]=5;mock.guest_state[12]=3;
+ memcpy(mock.guest_common+72,&(uint32_t){3161},4);
+ memcpy(mock.guest_common+64,&(uint32_t){2108},4);
+ face_tick(0);face_tick(2200);CHECK(!mock.turns&&!t->turned);
+ memcpy(mock.guest_common+64,&(uint32_t){3161},4);
+ ctl.ignore_bedtimes=false;face_tick(2200);face_tick(2200);CHECK(!mock.turns&&!t->turned);
+ ctl.ignore_bedtimes=true;face_tick(2200);face_tick(2200);
+ CHECK(mock.turns==1&&!mock.finishes&&sof_reaction_id(mock.guest_common+64)==3161);
+ turn_result(0);audience_end(WORLD);travel_end(WORLD);
+ CHECK(!memcmp(mock.guest_common+80,(float[]){22,6},8));
+ puts("Festival direction: Chester, Mei-Yin, Alden, moving actors, active groups and borrowed hours passed.");
+}
+static void test_festival_observer(void){
+ reset();mock.api.teleport=unused_audience_teleport;
+ mock.guest_snapshot_available=true;
+ memcpy(mock.guest_identity,&(uint32_t){NPC_A},4);
+ FestivalAudience*a=&ctl.party.audience;
+ *a=(FestivalAudience){.active=true,.count=1};
+ a->guest[0]=(PartyGuest){.actor=ENTITY_A,.npc=NPC_A};
+ AudienceSample sample={.ready=true,.on_mark=true};
+ uint8_t*b=mock.guest_state;int64_t original=mock.ecs_now-1,observed;
+ memcpy(b+32,&original,8);
+ audience_watch(WORLD,a,&sample);
+ memcpy(&observed,b+32,8);
+ CHECK(a->history[0].watching&&a->guest[0].prior_check==original&&observed==mock.ecs_now+14000000000LL);
+ mock.ecs_now+=10000000000LL;audience_watch(WORLD,a,&sample);
+ CHECK(a->guest[0].prior_check==original&&a->guest[0].early_check==mock.ecs_now+14000000000LL);
+ audience_watch(WORLD,a,NULL);memcpy(&observed,b+32,8);
+ CHECK(original==observed&&!a->history[0].watching&&!a->guest[0].early_check);
+ sample.on_mark=false;audience_watch(WORLD,a,&sample);CHECK(!a->history[0].watching);
+ sample.on_mark=true;audience_watch(WORLD,a,&sample);CHECK(a->history[0].watching);
+ int64_t changed=mock.ecs_now+2000000000LL;memcpy(b+32,&changed,8);
+ audience_watch(WORLD,a,&sample);audience_watch(WORLD,a,&sample);
+ CHECK(a->history[0].clock_changed&&!a->history[0].watching);
+ audience_end(WORLD);memcpy(&observed,b+32,8);CHECK(observed==changed);
+ a->active=true;CHECK(audience_music_gain(a,500)==1.f);
+ a->answered_at=100;CHECK(audience_music_gain(a,500)==.76f);
+ CHECK(audience_music_gain(a,2850)>.76f&&audience_music_gain(a,2850)<1.f);
+ CHECK(audience_music_gain(a,3100)==1.f);
+ a->away=true;CHECK(audience_music_gain(a,500)==1.f);
+}
+static void test_late_conductors(void){
+ /* Replay late arrival at 106 s. Supply the last sampled marks between
+  * observer ticks, just as in a normal 250 ms party update. */
+ festival_fixture();mock.api.teleport=unused_audience_teleport;
+ ctl.party.audience.observe_after=mock.now+130000;
+ ctl.travel.conducting=1;
+ party_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(ctl.party.active&&!mock.audio_plays&&!mock.song_cues&&strstr(ctl.party.status,"Mei-Yin"));
+ mock.now+=86000;ctl.travel.conducting=3;
+ party_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(ctl.music.active&&ctl.music.song==ctl.songs.songs&&mock.audio_plays==1&&mock.song_cues==1);
+ mock.now+=300;party_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(mock.audio_plays==1&&mock.song_cues==1);
+ end_party(WORLD);
+ festival_fixture();mock.api.teleport=unused_audience_teleport;
+ ctl.party.audience.observe_after=mock.now+130000;
+ ctl.travel.conducting=2;mock.now+=120000;
+ party_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(!ctl.party.active&&!ctl.music.active&&!mock.audio_plays&&!mock.song_cues&&strstr(ctl.status,"Chester"));
+ festival_setup();music_start(WORLD,sof_native_status(),mock.now,"lute-01");
+ CHECK(ctl.music.active);request_festival();
+ CHECK(ctl.party.active&&!ctl.party.attempted_music&&!ctl.music.active&&!mock.song_cues);
+ end_party(WORLD);
+ CHECK(!ctl.party.active&&!mock.song_cues);
+ puts("PASS: late conductors, song one held, timeout, band upgrade and cancellation");
+}
+static void test_festival_score_owner(void){
+ test_late_conductors();
+ test_festival_facing();
+ test_festival_principals();
+ test_festival_observer();
+ test_borrowed_stars();
+ festival_setup();mock.festival_version=1;request_festival();
+ CHECK(!ctl.party.active&&!mock.stem_checks&&!mock.seat_calls&&strstr(ctl.status,"Festival Lights"));
+ festival_setup();ctl.songs.count=14;request_festival();
+ CHECK(!ctl.party.active&&!mock.stem_checks&&!mock.seat_calls&&strstr(ctl.status,"music is incomplete"));
+ festival_setup();mock.missing_stem=true;request_festival();
+ CHECK(!ctl.party.active&&mock.stem_checks==60&&!mock.seat_calls&&strstr(ctl.status,"music is incomplete"));
+ festival_fixture();mock.refuse_cue=true;party_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(!ctl.party.active&&!ctl.music.active&&strstr(ctl.status,"Festival stopped"));
+ for(unsigned cancel=0;cancel<3;cancel++){
+  festival_fixture();mock.api.world_tick=festival_world_tick;
+  mock.festival_tick=4000;
+  party_tick(WORLD,sof_native_status(),mock.now);
+  ctl.music.song=&ctl.songs.songs[14];ctl.party.festival_act=3;
+  ctl.party.audience.active=true;ctl.party.audience.count=1;
+  mock.now=ctl.music.deadline;
+  if(cancel==1)music_user_stop();
+  else{
+   ctl.party.audience.away=cancel==2;
+   music_tick(WORLD,sof_native_status(),mock.now);
+  }
+  if(!cancel){
+   CHECK(!strcmp(mock.festival_message,"17 202 0 5600 15 2 4000"));
+   CHECK(mock.bow_cues==1&&!mock.stop_cues&&!ctl.music.active);
+   CHECK(ctl.party.festival_bow&&ctl.party.audience.tail==mock.now+6000);
+   music_user_stop();
+   CHECK(!ctl.party.audience.tail&&!ctl.party.festival_bow);
+  }else CHECK(!mock.bow_cues);
+  CHECK(mock.stop_cues==1&&!strcmp(mock.festival_message,"17 202 0 0 0"));
+ }
+ {
+  festival_fixture();
+  mock.api.world_tick=festival_world_tick;
+  mock.festival_tick=1000;
+  mock.festival_version=1; /* No mid-show switch back to the old fireworks. */
+  for(unsigned track=1;track<=15;track++){
+   unsigned start=1000+(track-1)*1800;
+   if(track>1)mock.festival_tick+=15; /* Delivery in a later party callback. */
+   party_tick(WORLD,sof_native_status(),mock.now);
+   CHECK(ctl.music.active&&ctl.party.owns_music&&mock.song_cues==track);
+   char expected[65],suffix[24]="",song_id[16];
+   snprintf(song_id,sizeof song_id,"lute-%02u",track);
+   CHECK(!strcmp(ctl.music.song->id,song_id));
+   CHECK(ctl.music.start_tick==start);
+   snprintf(suffix,sizeof suffix," 2 %u",start);
+   snprintf(expected,sizeof expected,"17 202 %u 30000 %u%s",track<=3?1:track<15?2:3,track,suffix);
+   CHECK(!strcmp(mock.festival_message,expected));
+   while(mock.now+250<ctl.music.deadline){
+    mock.now+=250;
+    party_tick(WORLD,sof_native_status(),mock.now);
+   }
+   CHECK(show_spawns==0&&mock.stem_checks==60);
+   mock.now=ctl.music.deadline;
+   mock.festival_tick=start+1800;
+   music_tick(WORLD,sof_native_status(),mock.now);
+  }
+  CHECK(show_spawns==0);
+  CHECK(mock.stop_cues==1&&!mock.bow_cues&&!ctl.music.active&&!ctl.party.festival_act);
+  party_tick(WORLD,sof_native_status(),mock.now);
+  CHECK(!ctl.party.active&&mock.stop_cues==1);
+ }
+ festival_fixture();
+ party_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(!strcmp(mock.festival_message,"17 202 1 30000 1 2")); /* No world_tick service. */
+ ctl.intents[ctl.pending++]=(Intent){.action=SOF_UI_FESTIVAL_SHOW};
+ music_user_stop();
+ CHECK(mock.stop_cues==1&&!ctl.pending&&!ctl.music.active);
+ party_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(mock.stop_cues==1&&!ctl.party.active);
+ festival_fixture();
+ mock.api.world_tick=festival_world_tick;
+ party_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(mock.song_cues==1&&!strcmp(mock.festival_message,"17 202 1 30000 1 2")); /* Unknown tick. */
+ sof_native_external_load();
+ CHECK(!mock.festival_message[0]&&!ctl.party.active&&!ctl.music.active);
+ festival_fixture();
+ party_tick(WORLD,sof_native_status(),mock.now);
+ mock.load_generation++;
+ sof_native_external_tick(WORLD);
+ CHECK(!mock.festival_message[0]&&!ctl.music.active&&!ctl.party.active);
 }
 static void test_music_lifecycle(void){
+ test_festival_score_owner();
+ music_fixture();
+ for(unsigned i=0;i<15;i++)mock.song_durations[i]=24000+i*100;
+ sof_music_catalogue_load(&ctl.songs,L"private");
+ music_start(WORLD,sof_native_status(),mock.now,"lute-01");
+ CHECK(ctl.music.active);
+ ctl.party=(VillageParty){.active=true,.owns_music=true,.festival_act=1};
+ mock.api.spawn=test_show_spawn;
+ for(unsigned i=1;i<15;i++){
+  mock.now=ctl.music.deadline;music_tick(WORLD,sof_native_status(),mock.now);
+  CHECK(ctl.music.active&&ctl.music.song==&ctl.songs.songs[i]&&ctl.party.festival_act==(i==14?3:i<3?1:2));
+ }
+ mock.now=ctl.music.deadline;music_tick(WORLD,sof_native_status(),mock.now);
+ CHECK(!ctl.music.active&&!ctl.party.owns_music&&mock.audio_plays==15);
  reset();music_start_request();CHECK(!ctl.music.active&&!mock.audio_plays&&!mock.seat_calls&&!mock.release_calls);
  for(unsigned bad=0;bad<2;bad++){
   music_fixture();mock.audio_duration=bad?60001:0;SofAssignmentPool before=mock.pool;
@@ -813,7 +1506,7 @@ static void test_music_lifecycle(void){
  }
  music_fixture();music_start_request();sof_native_external_load();CHECK(!ctl.music.active&&mock.audio_stops==1);
  music_tick(WORLD,sof_native_status(),mock.now);CHECK(mock.audio_plays==1); /* load never resumes a song */
- music_fixture();music_start_request();sof_native_external_fault(0xe1234567u,"resident scan");CHECK(!ctl.music.active&&mock.audio_stops==1&&!ctl.bound);
+ music_fixture();music_start_request();sof_native_external_fault(WORLD,0xe1234567u,"resident scan");CHECK(!ctl.music.active&&mock.audio_stops==1&&!ctl.bound);
  music_fixture();music_start_request();ctl.bound=false;Intent stop={.action=SOF_ACTION_MUSIC_STOP};execute(WORLD,&stop);CHECK(!ctl.music.active&&mock.audio_stops==1);
  music_fixture();music_start_request();mock.now+=500;music_start_request();CHECK(ctl.music.active&&mock.audio_plays==2&&mock.audio_stops==1&&ctl.music.deadline==mock.now+15000);
  /* Releasing someone else must not stop Valory's performance. */
@@ -825,6 +1518,20 @@ static void test_music_distance(void){
  CHECK(music_distance_gain(NAN)==0&&music_distance_gain(INFINITY)==0&&music_distance_gain(-1)==0);
  float previous=.30f;for(unsigned i=0;i<=300;i++){float gain=music_distance_gain(i/10.0);CHECK(gain>=0&&gain<=previous);previous=gain;}
  CHECK(fabsf(music_distance_gain(8.5)-.075f)<.00001f);
+ CHECK(festival_distance_gain(0)==.30f&&festival_distance_gain(3)==.30f&&festival_distance_gain(12)==.255f);
+ CHECK(!festival_distance_gain(NAN)&&!festival_distance_gain(INFINITY)&&!festival_distance_gain(-1));
+ CHECK(festival_distance_gain(8.5)>.27f&&festival_distance_gain(15)>.21f&&!festival_distance_gain(25));
+ previous=.30f;
+ for(unsigned i=0;i<=3000;i++){float gain=festival_distance_gain(i/100.0);CHECK(gain>=0&&gain<=previous);previous=gain;}
+ music_fixture();ctl.party.active=true;ctl.party.festival_act=1;
+ set_position(mock.player_transform,12,0,0);music_start_request();
+ CHECK(ctl.music.active&&mock.audio_gain==.255f);
+ ctl.party.festival_act=3;set_position(mock.player_transform,20,0,0);
+ music_tick(WORLD,sof_native_status(),mock.now);CHECK(mock.audio_gain==festival_distance_gain(20));
+ mock.player_position_missing=true;music_tick(WORLD,sof_native_status(),mock.now);CHECK(mock.audio_gain==0);
+ mock.player_position_missing=false;ctl.party.festival_act=0;
+ music_tick(WORLD,sof_native_status(),mock.now);CHECK(mock.audio_gain==0&&mock.audio_plays==1);
+ music_stop();
  music_fixture();set_position(mock.player_transform,5,0,0);music_start_request();
  CHECK(ctl.music.active&&fabs(ctl.music.distance-5)<.00001&&fabsf(mock.audio_gain-music_distance_gain(5))<.00001f);
  uint64_t deadline=ctl.music.deadline;music_tick(WORLD,sof_native_status(),mock.now);CHECK(!mock.audio_gain_updates);
@@ -850,7 +1557,7 @@ static void test_music_distance(void){
  SofUiRequest stop_request={.action=SOF_UI_MUSIC_STOP};CHECK(dispatch(WORLD,&stop_request,NULL));
  CHECK(!ctl.music.active&&mock.audio_stops==1&&ctl.pending==1&&ctl.intents[0].action==SOF_UI_SELECT&&ctl.intents[0].npc_id==NPC_A);
  CHECK(sof_pool_find(&mock.pool,SOF_VALORY_ID)->status==SOF_STATUS_HOLDING&&!mock.seat_calls&&!mock.release_calls);
- reset();mock.audio_active=true;CHECK(!ctl.music.active);sof_native_external_fault(0xe1234567u,"controller bridge");
+ reset();mock.audio_active=true;CHECK(!ctl.music.active);sof_native_external_fault(WORLD,0xe1234567u,"controller bridge");
  CHECK(!mock.audio_active&&mock.audio_stops==1); /* cleanup covers an interrupted backend startup */
 }
 static void test_music_saved_levels(void){
@@ -1160,9 +1867,9 @@ static void test_auto_guest_list(void){
  CHECK(dispatch(WORLD,&uninvite,NULL));execute(WORLD,&ctl.intents[--ctl.pending]);
  CHECK(!ctl.guests.all&&ctl.guests.count==1&&auto_guest_included(NPC_A)&&!auto_guest_included(NPC_B));
  bind_loaded_world(sof_native_status());CHECK(ctl.bound&&auto_guest_included(NPC_A)&&!auto_guest_included(NPC_B));
- SofScene plan;size_t chairs=0;CHECK(plan_auto_seats(WORLD,(SofPoint){3,0,0},NULL,&plan,&chairs));
+ SofScene plan;size_t chairs=0;CHECK(plan_auto_seats(WORLD,(SofPoint){3,0,0},NULL,&plan,&chairs,false));
  CHECK(plan.assignment_count==1&&plan.assignments[0].npc_id==NPC_A&&!mock.seat_calls);
- mock.residents[0].spawned=false;CHECK(plan_auto_seats(WORLD,(SofPoint){3,0,0},NULL,&plan,&chairs));CHECK(!plan.assignment_count);
+ mock.residents[0].spawned=false;CHECK(plan_auto_seats(WORLD,(SofPoint){3,0,0},NULL,&plan,&chairs,false));CHECK(!plan.assignment_count);
  mock.residents[0].spawned=true;
 
  HANDLE held_file=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
@@ -1170,13 +1877,13 @@ static void test_auto_guest_list(void){
  CHECK(strstr(ctl.status,"previous selection")&&auto_guest_included(NPC_A));CHECK(CloseHandle(held_file));
  set_auto_guest(0,false);load_auto_guests();
  CHECK(ctl.guest_list_valid&&!ctl.guests.all&&!ctl.guests.count);
- CHECK(plan_auto_seats(WORLD,(SofPoint){3,0,0},NULL,&plan,&chairs));CHECK(!plan.assignment_count);
+ CHECK(plan_auto_seats(WORLD,(SofPoint){3,0,0},NULL,&plan,&chairs,false));CHECK(!plan.assignment_count);
  set_auto_guest(0,true);load_auto_guests();CHECK(ctl.guest_list_valid&&ctl.guests.all);
 
  const char malformed[]="{\"version\":1,\"all\":false,\"ids\":[1,1]}";
  CHECK(write_profile_bytes(path,malformed,sizeof malformed-1,true)==ERROR_SUCCESS);load_auto_guests();
  CHECK(!ctl.guest_list_valid&&!auto_guest_included(NPC_A));
- CHECK(plan_auto_seats(WORLD,(SofPoint){3,0,0},NULL,&plan,&chairs));CHECK(!plan.assignment_count);
+ CHECK(plan_auto_seats(WORLD,(SofPoint){3,0,0},NULL,&plan,&chairs,false));CHECK(!plan.assignment_count);
  CHECK(DeleteFileW(path));
 }
 static void test_auto_seat_preview(void){
@@ -1205,9 +1912,109 @@ static void test_auto_seat_preview(void){
  auto_seat_tick(WORLD,sof_native_status(),true);
  CHECK(!ctl.auto_aim&&!ctl.auto_preview_ready&&!ctl.auto_hint[0]&&!mock.seat_calls);
 }
+/* The render attachment and spawn-time ownership live in different worlds. */
+static struct {
+ uint8_t link[8],slot[48],graph[40],tag[16];
+ int64_t stamp;
+ unsigned destroy_calls;
+ bool can_destroy;
+} pan_fixture;
+
+static void *pan_component(EmfWorld *w,uint32_t hash,uint32_t entity,uint64_t *size){
+ CHECK(w==WORLD);
+ *size=0;
+ if(entity!=7002)return NULL;
+ if(hash==2047873679u){*size=sizeof pan_fixture.link;return pan_fixture.link;}
+ if(hash==156636214u){*size=sizeof pan_fixture.slot;return pan_fixture.slot;}
+ if(hash==1480156067u){*size=sizeof pan_fixture.stamp;return &pan_fixture.stamp;}
+ return NULL;
+}
+static void *pan_template(EmfWorld *w,uint32_t hash,uint32_t entity,uint64_t *size){
+ CHECK(w==WORLD);
+ *size=0;
+ if(entity==ENTITY_A&&hash==3770689054u){*size=sizeof pan_fixture.graph;return pan_fixture.graph;}
+ if(entity==7002&&hash==1507595773u){*size=sizeof pan_fixture.tag;return pan_fixture.tag;}
+ return NULL;
+}
+static uint8_t pan_client(EmfWorld *w){CHECK(w==WORLD);return EMF_WORLD_CLIENT;}
+static bool pan_destroy(EmfWorld *w,uint32_t prop){
+ CHECK(w==WORLD&&prop==7002);
+ pan_fixture.destroy_calls++;
+ return pan_fixture.can_destroy;
+}
+static void test_handpan_attachment_and_release(void){
+ reset();
+ mock.api.get_component=pan_component;
+ mock.api.get_template_component=pan_template;
+ mock.api.destroy=pan_destroy;
+ band_set_u32(pan_fixture.link,0,ENTITY_A);
+ pan_fixture.link[4]=1;
+ pan_fixture.slot[41]=8;
+ memcpy(pan_fixture.graph,floor_parts[1].graph,sizeof floor_parts[1].graph);
+ InterlockedExchange64(&performances[1].render_pair,((uint64_t)ENTITY_A<<32)|7002u);
+ band_render(WORLD,NULL);
+ CHECK(!band_u32(pan_fixture.slot,44));
+ mock.api.world_kind=pan_client;
+ band_render(WORLD,NULL);
+ CHECK(!band_u32(pan_fixture.slot,44));
+ memcpy(pan_fixture.tag,floor_parts[1].tag,sizeof floor_parts[1].tag);
+ band_render(WORLD,NULL);
+ CHECK(band_u32(pan_fixture.slot,44)==ENTITY_A);
+ band_set_u32(pan_fixture.slot,44,ENTITY_B);
+ band_render(WORLD,NULL);
+ CHECK(band_u32(pan_fixture.slot,44)==ENTITY_B);
+ InterlockedExchange64(&performances[1].render_pair,0);
+
+ mock.api.world_kind=mock_world_kind;
+ performances[1].actor=ENTITY_A;
+ performances[1].prop=7002;
+ performances[1].prop_spawn_time=12345;
+ pan_fixture.stamp=24680;
+ CHECK(remove_instrument(WORLD,&performances[1])&&!pan_fixture.destroy_calls&&!performances[1].prop);
+ performances[1].prop=7002;
+ pan_fixture.stamp=performances[1].prop_spawn_time;
+ CHECK(!remove_instrument(WORLD,&performances[1])&&pan_fixture.destroy_calls==1&&performances[1].prop==7002);
+ pan_fixture.can_destroy=true;
+ CHECK(remove_instrument(WORLD,&performances[1])&&pan_fixture.destroy_calls==2&&!performances[1].prop);
+ CHECK(remove_instrument(WORLD,&performances[1])&&pan_fixture.destroy_calls==2);
+ reset_band_session();
+}
+static bool destroy_floor_fixture(EmfWorld*w,uint32_t entity){
+ CHECK(w==WORLD&&entity==CHAIR_A);
+ mock_chair(entity)->stamp=0;
+ return true;
+}
+static void test_floor_marks(void){
+ reset();
+ CHECK(can_route_guest((PartyObservation){.state=14},true));
+ CHECK(!can_route_guest((PartyObservation){.state=14},false));
+ CHECK(!can_route_guest((PartyObservation){.state=14,.target=77},true));
+ CHECK(!can_route_guest((PartyObservation){.state=11},true));
+ mock.api.destroy=destroy_floor_fixture;
+ MockChair*c=mock_chair(CHAIR_A);
+ c->stamp=12345;
+ FloorMark*m=&floor_marks[0];
+ *m=(FloorMark){.entity=CHAIR_A,.stamp=c->stamp,.retiring=true};
+ SofTargetCandidate seat;
+ CHECK(!describe_chair(WORLD,CHAIR_A,&seat));
+ set_owner(CHAIR_A,ENTITY_A);
+ retire_floor_marks(WORLD);
+ CHECK(m->entity==CHAIR_A&&c->stamp);
+ set_owner(CHAIR_A,0);
+ retire_floor_marks(WORLD);
+ CHECK(!m->entity&&!c->stamp);
+ /* A reused ID belongs to the replacement, even if the old mark was retiring. */
+ c->stamp=23456;
+ *m=(FloorMark){.entity=CHAIR_A,.stamp=12345,.retiring=true};
+ retire_floor_marks(WORLD);
+ CHECK(!m->entity&&c->stamp==23456);
+}
+
 int main(int argc,char **argv){
  if(argc!=2){fprintf(stderr,"Usage: test_controller <owned-build-directory>\n");return 2;}snprintf(mock.directory,sizeof mock.directory,"%s",argv[1]);
- test_scene_preflight();test_recall_feedback();test_gathering_range();test_keys_capture_and_reload();test_numbered_presets();test_save_resident_seat();test_session_and_authorization();test_same_session_reload();test_configured_local_worlds();test_schedule_transition();test_manual_overrides();test_readonly_scene_inspection();test_group_handoff();test_handoff_rechecks();test_manual_reservation_handoff();test_manual_replacement();test_same_resident_reseat();test_f8_edges();test_alternate_menu_edges();test_rename_dialog_lifetime();test_own_reservation_handoff();test_staff_hint_context();test_manual_bedtime_feedback();test_native_fault_closes_controls();test_gathering_bedtime();test_music_lifecycle();test_music_distance();test_music_saved_levels();test_music_catalogue();test_excluded_visits();test_auto_seat();test_auto_venues();test_auto_guest_list();test_auto_seat_preview();sof_ui_close();
+ test_party_barrel();test_party();test_scene_preflight();test_recall_feedback();test_gathering_range();test_keys_capture_and_reload();test_numbered_presets();test_save_resident_seat();test_session_and_authorization();test_same_session_reload();test_configured_local_worlds();test_schedule_transition();test_manual_overrides();test_readonly_scene_inspection();test_group_handoff();test_handoff_rechecks();test_manual_reservation_handoff();test_manual_replacement();test_same_resident_reseat();test_f8_edges();test_alternate_menu_edges();test_rename_dialog_lifetime();test_own_reservation_handoff();test_staff_hint_context();test_manual_bedtime_feedback();test_native_fault_closes_controls();test_gathering_bedtime();test_musician_chair();test_music_lifecycle();test_music_distance();test_music_saved_levels();test_music_catalogue();test_excluded_visits();test_auto_seat();test_auto_venues();test_auto_guest_list();test_auto_seat_preview();sof_ui_close();
+ test_handpan_attachment_and_release();
+ test_floor_marks();
  printf("PASS %u integrated bridge checks (real controller/content/targets/UI/pool; mocked EMF and native completion)\n",checks);return 0;
 }
 

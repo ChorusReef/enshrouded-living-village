@@ -71,7 +71,7 @@ function decodeMusic(hash, buffer) {
   if (hash === TYPES['keen::MidiSongCollection'].hash) {
     const songs = arrayRange(buffer, 0, 16, 64, 'song collection');
     return { songCollection: Array.from({ length: songs.count }, (_, i) => guid(buffer, songs.start + 16 * i)),
-      sampleCollection: { samplesLute: guid(buffer, 8) } };
+      sampleCollection: Object.fromEntries(SAMPLES.map((name, i) => ['samples' + name, guid(buffer, 8 + 16 * i)])) };
   }
   if (hash === TYPES['keen::MidiSongResource'].hash) {
     return { midiSong: guid(buffer, 16), defaultForInstrument: enumAt(buffer, 44, INSTRUMENTS, 'default instrument') };

@@ -24,4 +24,21 @@ assert.equal(low.wav.readInt16LE(44),0);assert.equal(low.wav.readInt16LE(low.wav
 assert.throws(()=>render([note(60)],sampler,61));assert.throws(()=>render([note(60)],sampler,0));assert.throws(()=>render([note(60)],sampler,NaN));
 const full=render([note(60)],sampler,60);assert.equal(full.wav.length,44+60*48000*2);
 assert.throws(()=>render([note(60)],{...sampler,samples:[]},1));
+// Feed the same cue emitter as the player renderer into event sinks. A change
+// to these beats should also be reflected in the airborne choreography.
+const stars=require('./render-borrowed-stars.cjs');
+assert.equal(stars.durationMs,60000);
+assert.deepEqual(stars.names,['','-Flute','-Hangdrum','-DounDoun','-Harp'].map(p=>'lute-16'+p+'.wav'));
+const events={};
+stars.play(Object.fromEntries(['bell','choir','pluck','rush','zip','thud','collapse'].map(key=>{
+  events[key]=[];
+  return [key,(...args)=>events[key].push(args)];
+})));
+assert.deepEqual(Object.values(events).map(e=>e.length),[103,110,256,33,29,36,1]);
+for(const t of [7,10,13,16,19,22,25,28,31,36,39,42,45])assert(events.thud.some(([at])=>at===t));
+for(const [t,n] of [[.09,74],[31.74,74],[33.3,69],[33.47,76],[58.09,74]])
+  assert(events.bell.some(([at,note])=>at===t && note===n));
+assert(events.zip.some(([at,length])=>at===45 && length===1.46));
+assert(events.rush.some(([at])=>at===40.23));
+console.log('PASS The Borrowed Stars score timing, melody, impacts, last bell and five file names');
 console.log('PASS: MIDI ordering/ranges, overlapping-note pairing, 2x pitch, note-off/release silence, WAV bounds and fades; no audio played');

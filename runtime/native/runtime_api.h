@@ -25,7 +25,7 @@ typedef struct {
  double day_hour;
  size_t live_count;
  size_t home_pending_count; /* Short coordinates-only repair claims, separate from seats. */
- uint32_t guest_pending;
+ uint32_t guest_pending,guest_visiting;
 } SofNativeStatus;
 typedef struct {
  uint32_t npc_id, entity;
@@ -48,7 +48,7 @@ void sof_native_refresh_inspection(EmfWorld *world);
 bool sof_native_external_request_seat(EmfWorld*,uint32_t npc_id,uint32_t chair);
 /* Native controls are already disarmed. Clear copied UI/queued intents;
  * only a new load/session may authorize the controller again. */
-void sof_native_external_fault(uint32_t code,const char *stage);
+void sof_native_external_fault(EmfWorld*w,uint32_t code,const char *stage);
 /* Called by the native load callback after releasing its lock. Stops copied
  * playback immediately; it performs no world or component access. */
 void sof_native_external_load(void);
@@ -58,12 +58,20 @@ const EmfApi* sof_native_api(void);
 void sof_native_authorize(uint32_t session,uint16_t slot,bool authorized);
 bool sof_native_arm(bool enabled);
 void sof_native_gathering_bedtime(bool ignore);
-void sof_native_mark_gathering(uint32_t npc,uint32_t chair,uint64_t origin);
+void sof_native_mark_gathering(uint32_t npc,uint32_t chair,uint64_t origin,bool invite_from_bed);
 bool sof_native_select(uint32_t npc_id);
 bool sof_native_seat(uint32_t npc_id,uint32_t chair);
 /* Nonzero tags identify scheduler ownership. Existing same-chair assignments
  * remain idempotent without changing their original tag; inspect the snapshot. */
 bool sof_native_seat_tagged(uint32_t npc_id,uint32_t chair,uint64_t origin_tag,unsigned recall_metres);
+bool sof_native_stage_seat(uint32_t npc,uint32_t actor,uint32_t chair,uint64_t tag,unsigned range);
+/* A temporary location for one worker call. Null clears all Festival marks. */
+typedef struct {
+ uint32_t npc,actor,session;uint8_t original[20];float point[3],range;
+ bool prepare;uint32_t target;uint8_t state,decision;
+} SofFestivalMark;
+void sof_native_festival_mark(const SofFestivalMark*mark);
+bool sof_native_audience_seat(uint32_t npc,uint32_t actor,uint32_t chair,uint64_t tag,unsigned range,bool overnight);
 typedef struct {
  uint32_t npc,entity,session;
  uint8_t transform[56];

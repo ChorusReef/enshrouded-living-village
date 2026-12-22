@@ -81,7 +81,7 @@ static struct {
 static bool talk_ok(EmfWorld*w,SofNativeStatus s,TalkRequest q){
  uint32_t preset;
  return w&&lv_installed&&q.session&&s.session==q.session&&s.authorized&&world_bound(s)&&
-  !ctl.recall.active&&!ctl.auto_pending&&!ctl.auto_aim&&!sof_preset_dialog_active()&&
+  !ctl.party.active&&!ctl.travel.deadline&&!ctl.returning.count&&!ctl.recall.active&&!ctl.auto_pending&&!ctl.auto_aim&&!sof_preset_dialog_active()&&
   talk_matches(q.npc,q.option,&preset)&&lv_actor(w,q.actor,q.npc)&&talk_in_reach(w,lv_api->local_player(),q.actor);
 }
 static bool talk_free(const LvLink*stand){

@@ -1,0 +1,9 @@
+{
+  "id": "musicians-chair",
+  "name": "Living Village - Musician's Chair",
+  "version": "1.1.0",
+  "capabilities": [
+    "patch"
+  ],
+  "description": "Craft one at the Workbench for one twig. Place it on the stage and aim at it with F8."
+}

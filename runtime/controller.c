@@ -1,4 +1,4 @@
-/* General resident controls. No custom character assets, spawning, or binary save writes.
+/* General resident controls. Temporary performance effects, no binary save writes.
  * Only explicitly configured Local worlds pass slot/session/header validation. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -21,18 +21,52 @@
 
 _Static_assert(SOF_UI_PRESET_COUNT==SOF_PRESET_COUNT,"Numbered slot counts must agree");
 _Static_assert(SOF_UI_MAX_SCENES==SOF_CONTENT_LEGACY_SCENES,"Legacy scene display capacity must match storage");
+_Static_assert(SOF_UI_MAX_SONGS>=SOF_MUSIC_MAX_SONGS,"The music page must hold the entire catalogue");
 
 #define INTENTS 32u
 #define NEAR_CHAIRS 256u
 #define SOF_UI_ACTION_MENU ((SofUiAction)1000)
 #define SOF_ACTION_MUSIC_START SOF_UI_MUSIC_START
 #define SOF_ACTION_MUSIC_STOP SOF_UI_MUSIC_STOP
+#include "band.h"
 #define SOF_VALORY_ID 218342694u
-typedef struct {bool active;uint32_t session,entity,chair;uint64_t load_generation,deadline;float gain;double distance;const SofMusicSong *song;} MusicPreview;
+typedef struct {bool active;uint32_t session,entity,chair,start_tick;uint64_t load_generation,deadline;float gain,part_gains[4];bool part_failed[4];double distance;const SofMusicSong *song;} MusicPreview;
 typedef struct { SofUiAction action;uint32_t npc_id;char key[64],name[SOF_UI_PRESET_NAME_BYTES];bool enabled;uint32_t session,target;SofSavedTarget expected;unsigned recall_metres; } Intent;
 typedef struct {uint32_t npc_id;uint64_t origin;char desired[48];bool attempted;} RoutineState;
 typedef enum {RECALL_CHECKING,RECALL_WAITING,RECALL_SEATED,RECALL_BEDTIME,RECALL_FAILED} RecallOutcome;
 typedef struct {uint32_t npc,chair;uint64_t origin;RecallOutcome outcome;const char *reason;} RecallResult;
+typedef struct {uint32_t npc,chair;uint64_t origin;bool recruited;
+ uint32_t actor,move,social,partner,path;uint64_t due,social_until;
+ int64_t prior_check,early_check;uint8_t last_phase;
+ bool hours_changed,hours_superseded,at_music_spot;
+ float normal_hours[2],lent_hours[2];
+ bool forecast_wake;
+} PartyGuest;
+#include "native/audience_reaction.h"
+#include "audience_state.h"
+#include "celebration_show.h"
+enum { BARREL_OFF, BARREL_OCCASIONAL, BARREL_LIVELY, BARREL_FINALE, BARREL_CONFETTI, BARREL_DESPAWN, BARREL_GRAND };
+typedef struct {
+ bool active,attempted_music,owns_music,directed,band_only;
+ unsigned festival_act;
+ FestivalAudience audience;
+ bool festival_cued,festival_bow;
+ uint64_t festival_ready_deadline,festival_retry,conductor_notice;
+ SofScene venue;
+ uint64_t next_change,report_after,edge_until;
+ SofPoint edge,station;uint32_t barrel,site_query;unsigned intensity,site_attempt;
+ bool site_ready,placed,offered;uint64_t next_site_check;
+ SofPoint center;
+ uint32_t musician_chair;
+ PartyGuest guests[SOF_SCENE_ASSIGNMENTS];
+ size_t count;
+ unsigned cues,spawned,confetti_count;
+ uint64_t show_start;
+ unsigned show_next[sizeof grand_celebration/sizeof grand_celebration[0]],show_effect_count;
+ uint32_t random;
+ uint64_t next_cue,after;
+ char song[64],status[160];
+} VillageParty;
 typedef struct {char key[48],text[257],brief[128];RecallResult rows[SOF_SCENE_ASSIGNMENTS];size_t count;const char *group_error;} RecallReport;
 typedef struct {uint32_t npc,entity,chair,owner,blocker,prior_chair;uint64_t origin;bool existing,waiting,stale;} RecallRow;
 typedef struct {RecallRow rows[SOF_SCENE_ASSIGNMENTS];size_t count,asleep,new_count;uint32_t blockers[SOF_SCENE_ASSIGNMENTS],stale_chairs[SOF_SCENE_ASSIGNMENTS];size_t blocker_count,stale_count;uint32_t replacement_npc,release_assignment;bool waiting;} RecallPlan;
@@ -59,7 +93,14 @@ static struct {
  uint64_t auto_preview_after,auto_revision;
  char auto_hint[161];
  SofScene auto_scene;
+ PartyGuest solo_guest;
+ uint32_t nearby_chair,offered_chair,solo_pending,solo_playing;
+ uint64_t chair_scan_after,solo_deadline;
+ char solo_song[64];
  MusicPreview music;
+ VillageParty party;
+ FestivalTravel travel,returning;
+ uint32_t stage_blocker;
  bool repeat_song,ignore_bedtimes;
  SofMusicCatalogue songs;
  uint64_t ui_after,routine_after;
@@ -92,7 +133,15 @@ static void *read_component(EmfWorld*w,uint32_t hash,uint32_t id,size_t expected
 static SofPoint fixed_position(const int64_t p[3]){
  return (SofPoint){p[0]/4294967296.0,p[1]/4294967296.0,p[2]/4294967296.0};
 }
+#include "floor_performance.h"
+typedef struct {uint32_t entity;int64_t stamp;bool retiring;} FloorMark;
+static FloorMark floor_marks[SOF_BAND_COUNT-1];
+static bool is_floor_mark(uint32_t entity){
+ for(unsigned i=0;i<SOF_BAND_COUNT-1;i++)if(entity&&floor_marks[i].entity==entity)return true;
+ return false;
+}
 static bool describe_chair_in_range(EmfWorld*w,uint32_t entity,SofTargetCandidate*out,const SofPoint*player,double max_distance_squared){
+ if(is_floor_mark(entity))return false;
  const uint8_t*t=read_component(w,SOF_CHAIR_TEMPLATE_HASH,entity,SOF_CHAIR_TEMPLATE_SIZE,true);
  if(!t||!t[3])return false;
  const uint8_t*x=read_component(w,SOF_CURRENT_TRANSFORM_HASH,entity,SOF_CURRENT_TRANSFORM_SIZE,false);
@@ -110,30 +159,84 @@ static const SofResidentView*resident(const SofResidentView*r,size_t n,uint32_t 
 static const SofResidentView*resident_by_entity(const SofResidentView*r,size_t n,uint32_t entity){for(size_t i=0;i<n;i++)if(r[i].spawned&&r[i].entity==entity)return &r[i];return NULL;}
 static const SofAssignmentView*assignment(const SofAssignmentView*r,size_t n,uint32_t npc){for(size_t i=0;i<n;i++)if(r[i].npc_id==npc&&live_status(r[i].status))return &r[i];return NULL;}
 
+static uint32_t band_member(unsigned slot){return sof_band_defaults[slot].resident;}
+static bool band_seat(uint32_t npc){for(unsigned i=0;i<SOF_BAND_COUNT;i++)if(band_member(i)==npc)return true;return false;}
+static uint32_t lead_musician(void){return ctl.party.directed?band_member(0):SOF_VALORY_ID;}
+static void party_sleep_hours(EmfWorld*,PartyGuest*,double,bool);
 static void music_stop(void){
  memset(&ctl.music,0,sizeof ctl.music);
  /* The backend owns its graph, so cleanup is safe even if a native fault
   * interrupted startup before the controller marked playback active. */
  sof_audio_preview_stop();
 }
-static void music_user_stop(void){
+static bool festival_message(unsigned act,unsigned duration,uint32_t bow_tick){
+ if(!ctl.api||!ctl.api->setting_set)return false;
+ unsigned track=act&&ctl.music.song?(unsigned)(ctl.music.song-ctl.songs.songs)+1:0;
+ char version[24]="";
+ /* A zero act remains a stop to older conductors. Only a natural finish
+  * can supply a timed curtain call, never cancellation or a lost performer. */
+ if(bow_tick){
+  track=15;
+  snprintf(version,sizeof version," 2 %u",bow_tick);
+ }else if(act){
+  if(ctl.music.start_tick)snprintf(version,sizeof version," 2 %u",ctl.music.start_tick);
+  else strcpy(version," 2");
+ }
+ char msg[96];int n=snprintf(msg,sizeof msg,"%u %u %u %u %u%s",ctl.session,ctl.party.musician_chair,act,duration,track,version);
+ if(n>0&&(size_t)n<sizeof msg&&ctl.api->setting_set("band_reference","festival_cue",msg))return true;
+ if(ctl.api->log)ctl.api->log("resident_controls","Festival conductor cue %u was not delivered",act);
+ return false;
+}
+static void close_score(uint32_t bow_tick){
+ if(!ctl.party.festival_act&&!ctl.party.festival_bow)return;
+ festival_message(0,bow_tick?5600:0,bow_tick);
+ ctl.party.festival_bow=bow_tick!=0;
+ ctl.party.festival_act=0;
+ ctl.party.festival_cued=false;
+ ctl.party.after=0;
+}
+static void stop_festival_score(void){close_score(0);}
+static void clear_saved_festival_cue(void){
+ /* EMF persists live settings. A fresh session can reuse both the session
+  * number and the chair ID, so never leave a prior run's first cue armed. */
+ char prior[2];
+ if(ctl.api&&ctl.api->setting_text&&ctl.api->setting_set&&
+    ctl.api->setting_text("band_reference","festival_cue",prior,sizeof prior))
+  ctl.api->setting_set("band_reference","festival_cue","");
+}
+static void finish_music(uint32_t bow_tick){
+ ctl.party.audience.tail=0;
+ close_score(bow_tick);
+ ctl.solo_pending=ctl.solo_playing=0;
+ if(ctl.party.active){ctl.party.attempted_music=true;ctl.party.owns_music=false;}
  music_stop();size_t keep=0;
- for(size_t i=0;i<ctl.pending;i++)if(ctl.intents[i].action!=SOF_ACTION_MUSIC_START&&ctl.intents[i].action!=SOF_ACTION_MUSIC_STOP)ctl.intents[keep++]=ctl.intents[i];
+ for(size_t i=0;i<ctl.pending;i++){
+  SofUiAction action=ctl.intents[i].action;
+  if(action!=SOF_ACTION_MUSIC_START&&action!=SOF_ACTION_MUSIC_STOP&&action!=SOF_UI_FESTIVAL_SHOW)ctl.intents[keep++]=ctl.intents[i];
+ }
  ctl.pending=keep;feedback("Music stopped.");
 }
 static DWORD write_profile_bytes(const wchar_t*,const char*,size_t,bool);
 #include "wardrobe/wardrobe_links.h"
 #include "wardrobe/wardrobe_talk.h"
-void sof_native_external_load(void){talk_reset();lv_reset();sof_preset_dialog_cancel();music_stop();}
+static void music_user_stop(void){finish_music(0);}
+void sof_native_external_load(void){
+ talk_reset();lv_reset();
+ ctl.travel=ctl.returning=(FestivalTravel){0};sof_native_festival_mark(NULL);
+ clear_saved_festival_cue();
+ reset_band_session();memset(floor_marks,0,sizeof floor_marks);memset(&ctl.solo_guest,0,sizeof ctl.solo_guest);
+ ctl.offered_chair=ctl.nearby_chair=ctl.solo_pending=ctl.solo_playing=0;ctl.chair_scan_after=0;
+ memset(&ctl.party,0,sizeof ctl.party);sof_preset_dialog_cancel();music_stop();
+}
 static bool music_performer(SofNativeStatus s,SofAssignmentView*out){
  if(!controls(s)||!isfinite(s.day_hour)||s.day_hour<0||s.day_hour>=24)return false;
  SofResidentView r[SOF_UI_MAX_RESIDENTS];size_t nr=sof_native_residents(r,SOF_UI_MAX_RESIDENTS);
  if(nr>SOF_UI_MAX_RESIDENTS)nr=SOF_UI_MAX_RESIDENTS;
- const SofResidentView*valory=resident(r,nr,SOF_VALORY_ID);
+ const SofResidentView*valory=resident(r,nr,lead_musician());
  if(!valory||!isfinite(valory->sleep_hour)||!isfinite(valory->wake_hour)||valory->sleep_hour<0||valory->sleep_hour>=24||valory->wake_hour<0||valory->wake_hour>=24||valory->sleep_hour==valory->wake_hour)return false;
  SofAssignmentView a[SOF_MAX_ASSIGNMENTS];size_t na=sof_native_assignments(a,SOF_MAX_ASSIGNMENTS);
  if(na>SOF_MAX_ASSIGNMENTS)na=SOF_MAX_ASSIGNMENTS;
- const SofAssignmentView*held=assignment(a,na,SOF_VALORY_ID);
+ const SofAssignmentView*held=assignment(a,na,lead_musician());
  if(!held||held->status!=SOF_STATUS_HOLDING||!held->entity||!held->chair||held->entity!=valory->entity)return false;
  if(sof_content_is_bedtime(s.day_hour,valory->sleep_hour,valory->wake_hour)&&!(ctl.ignore_bedtimes&&held->gathering_member))return false;
  *out=*held;return true;
@@ -143,19 +246,49 @@ static float music_distance_gain(double distance){
  if(distance<=2)return .30f;
  double fade=(15-distance)/13;return (float)(.30*fade*fade);
 }
+/* All five voices share the lead chair. Keep the existing front-row
+ * ceiling, a shallow slope across the audience and a local fade outside. */
+static float festival_distance_gain(double distance){
+ if(!isfinite(distance)||distance<0||distance>=25)return 0;
+ if(distance<=3)return .30f;
+ bool near_stage=distance<=12;
+ double t=near_stage?(distance-3)/9:(distance-12)/13;
+ double fade=t*t*(3-2*t);
+ return (float)(near_stage?.30-.045*fade:.255*(1-fade));
+}
 static bool music_listener_gain(EmfWorld*w,const SofAssignmentView*held,float*gain,double*distance){
  if(!w||!isfinite(held->x)||!isfinite(held->y)||!isfinite(held->z))return false;
  const uint8_t*t=read_component(w,SOF_CURRENT_TRANSFORM_HASH,ctl.api->local_player(),SOF_CURRENT_TRANSFORM_SIZE,false);
  if(!t)return false;int64_t p[3];memcpy(p,t,sizeof p);
  double x=p[0]/4294967296.0-held->x,y=p[1]/4294967296.0-held->y,z=p[2]/4294967296.0-held->z;
  *distance=sqrt(x*x+y*y+z*z);if(!isfinite(*distance))return false;
- *gain=music_distance_gain(*distance);return true;
+ *gain=ctl.party.active&&ctl.party.festival_act?festival_distance_gain(*distance):music_distance_gain(*distance);
+ return true;
+}
+/* Check headers once per start, before taking the chair or moving anyone.
+ * A solo-only installation can contain 15 lead files and no accompaniment. */
+static bool festival_audio_ready(void){
+ if(ctl.songs.count!=SOF_MUSIC_STOCK_SONGS&&ctl.songs.count!=SOF_MUSIC_MAX_SONGS)return false;
+ SofAudioPartState expected=ctl.songs.count==SOF_MUSIC_MAX_SONGS?SOF_PART_READY:SOF_PART_MISSING;
+ if(borrowed_stars_state(&ctl.songs.songs[SOF_MUSIC_STOCK_SONGS])!=expected)return false;
+ for(size_t i=0;i<SOF_MUSIC_STOCK_SONGS;i++){
+  const SofMusicSong*song=&ctl.songs.songs[i];
+  if(sof_audio_preview_duration_ms(song->path)!=song->duration_ms)return false;
+  for(unsigned slot=0;slot<SOF_BAND_COUNT-1;slot++){
+   wchar_t path[260];
+   if(!band_part_path(path,song,slot)||!sof_audio_preview_duration_ms(path))return false;
+  }
+ }
+ return true;
 }
 static void music_start(EmfWorld*w,SofNativeStatus s,uint64_t now,const char*song_id){
  SofAssignmentView held;
  if(!music_performer(s,&held)){feedback("Music: enable controls and seat Valory first. No seating was changed.");return;}
  const SofMusicSong*song=sof_music_song(&ctl.songs,song_id);
  if(!song){feedback("Music unavailable: choose an installed lute song. No seating was changed.");return;}
+ if(song==&ctl.songs.songs[SOF_MUSIC_STOCK_SONGS]&&borrowed_stars_state(song)!=SOF_PART_READY){
+  feedback("The Borrowed Stars music changed. Prepare the music again and restart the game.");return;
+ }
  float gain;double distance;if(!music_listener_gain(w,&held,&gain,&distance)){feedback("Music: player or Valory position is unavailable.");return;}
  SofAudioLevels levels;if(!sof_audio_settings_current(now,true,&levels)){feedback("Music unavailable: saved game audio settings couldn't be read. Seating is unchanged.");return;}
  gain*=sof_audio_levels_gain(&levels);
@@ -164,7 +297,22 @@ static void music_start(EmfWorld*w,SofNativeStatus s,uint64_t now,const char*son
  music_stop();
  if(!sof_audio_preview_play(song->path,gain)){feedback("Music couldn't start (audio error 0x%08x). Seating is unchanged.",sof_audio_preview_error());return;}
  ctl.music=(MusicPreview){.active=true,.session=s.session,.entity=held.entity,.chair=held.chair,.load_generation=s.load_generation,.deadline=now+ms,.gain=gain,.distance=distance,.song=song};
- feedback("Valory is playing %s (%u seconds). Volume follows saved audio settings and fades with distance; release her to stop.",song->title,(ms+999)/1000);
+ /* The party loop may publish up to 250 ms later. Anchor choreography to
+  * successful audio playback, even when a new song follows a slow step. */
+ if(ctl.party.festival_act&&ctl.api->world_tick)
+  ctl.music.start_tick=ctl.api->world_tick(w);
+ feedback("%s is playing %s (%u seconds).",sof_native_resident_name(lead_musician()),song->title,(ms+999)/1000);
+}
+static void audience_applause(FestivalAudience*,uint64_t,unsigned);
+/* A small, bounded dip in our own five tracks only after the native action
+ * starts. Never change the player's mixer or raise the volume of a voice. */
+static float audience_music_gain(const FestivalAudience*a,uint64_t now){
+ if(!a->active||a->away||!a->answered_at||now<a->answered_at)return 1.f;
+ uint64_t ms=now-a->answered_at;
+ if(ms<150)return .92f-.08f*(float)(ms/50);
+ if(ms<2400)return .76f;
+ if(ms<3000)return .76f+.04f*(float)((ms-2400)/100);
+ return 1.f;
 }
 static void music_tick(EmfWorld*w,SofNativeStatus s,uint64_t now){
  if(!ctl.music.active)return;
@@ -175,16 +323,62 @@ static void music_tick(EmfWorld*w,SofNativeStatus s,uint64_t now){
  }
  if(now>=ctl.music.deadline){
   const SofMusicSong *song=ctl.music.song;
+  if(ctl.party.festival_act){
+   VillageParty*p=&ctl.party;
+   unsigned track=(unsigned)(song-ctl.songs.songs)+1;
+   audience_applause(&p->audience,now,track);
+   /* Track IDs belong to the choreography. Insert 16 between 13 and 14
+    * so the last pair, Crown and bow always close the performance. */
+   unsigned next=track+1;
+   if(track==13&&ctl.songs.count==SOF_MUSIC_MAX_SONGS)next=16;
+   if(track==16)next=14;
+   if(track==15||next>ctl.songs.count){
+    bool applause=p->audience.active&&p->audience.count;
+    bool bow=applause&&!p->audience.away&&p->festival_cued&&
+             p->festival_act==3&&track==15&&ctl.api->world_tick;
+    finish_music(bow?ctl.api->world_tick(w):0);
+    /* Keep the existing audience deadline. Never extend the song or the seats. */
+    if(applause)p->audience.tail=now+6000;
+    return;
+   }
+   song=&ctl.songs.songs[next-1];
+   p->festival_act=next==15?3:next<=3?1:2;
+   p->cues=0;p->festival_cued=false;
+   music_stop();
+   music_start(w,s,now,song->id);
+   if(!ctl.music.active)music_user_stop();
+   return;
+  }
   music_stop();
-  if(ctl.repeat_song)music_start(w,s,now,song->id);
+  if(ctl.repeat_song||ctl.solo_playing==held.chair||(ctl.party.active&&ctl.party.owns_music))music_start(w,s,now,song->id);
   else feedback("Music finished.");
   return;
  }
  float gain=0;double distance=NAN;music_listener_gain(w,&held,&gain,&distance);
  SofAudioLevels levels;if(sof_audio_settings_current(now,false,&levels))gain*=sof_audio_levels_gain(&levels);else gain=0;
+ if(ctl.party.festival_act&&ctl.party.owns_music)gain*=audience_music_gain(&ctl.party.audience,now);
  /* Missing listener data mutes the owned source until it returns. Playback
   * continues on its original timeline, without restarting the song. */
  if(gain!=ctl.music.gain&&!sof_audio_preview_set_gain(gain)){uint32_t error=sof_audio_preview_error();music_stop();feedback("Music stopped after audio error 0x%08x.",error);return;}
+ if(ctl.party.directed&&ctl.party.owns_music){
+  for(unsigned slot=0;slot<4;slot++){
+   uint32_t npc=band_member(slot+1);
+   bool performing=false;
+   for(size_t j=0;j<ctl.party.count;j++){
+    const PartyGuest*g=&ctl.party.guests[j];if(g->npc!=npc)continue;
+    performing=g->at_music_spot&&performances[slot].actor==g->actor&&performances[slot].prop&&!performances[slot].leaving;
+    break;
+   }
+   float volume=performing?gain:0;
+   if(ctl.music.part_failed[slot]||volume==ctl.music.part_gains[slot])continue;
+   wchar_t path[260];
+   if(!band_part_path(path,ctl.music.song,slot))continue;
+   if(sof_audio_band_gain(slot,path,volume)){
+    if(ctl.music.part_gains[slot]==0&&volume>0&&ctl.api->log)ctl.api->log("resident_controls","Band joined npc=%u part=%u song=%s",npc,slot+1,ctl.music.song->id);
+    ctl.music.part_gains[slot]=volume;
+   }else ctl.music.part_failed[slot]=true;
+  }
+ }
  ctl.music.gain=gain;ctl.music.distance=distance;
 }
 
@@ -199,6 +393,39 @@ static bool chairs_near_player(EmfWorld*w,ChairScan*s,unsigned metres){
  const void*t=read_component(w,SOF_CURRENT_TRANSFORM_HASH,ctl.api->local_player(),SOF_CURRENT_TRANSFORM_SIZE,false);
  if(!t)return false;int64_t p[3];memcpy(p,t,24);s->player=fixed_position(p);
  ctl.api->for_each_entity(w,scan_chair,s);return !s->overflow;
+}
+/* LocaTagComponent holds the Musician's Chair label GUID in Windows byte order. */
+static bool musician_marker(EmfWorld*w,uint32_t entity){
+ static const uint8_t tag[]={0xd6,0x04,0x7c,0x03,0xf8,0x6e,0x97,0x4e,0x95,0xb9,0x64,0xe0,0x5e,0x23,0x6a,0x04};
+ const uint32_t*placed=entity?read_component(w,184694301u,entity,4,false):NULL;
+ if(placed&&*placed==0x9474e24du)return true;
+ const void*value=entity?read_component(w,1507595773u,entity,sizeof tag,true):NULL;
+ return value && !memcmp(value,tag,sizeof tag);
+}
+static bool near_musician_chair(EmfWorld*w,uint32_t entity){
+ if(!musician_marker(w,entity))return false;
+ const int64_t*pos=read_component(w,SOF_CURRENT_TRANSFORM_HASH,ctl.api->local_player(),SOF_CURRENT_TRANSFORM_SIZE,false);
+ SofTargetCandidate row;
+ if(!pos)return false;
+ SofPoint player=fixed_position(pos);
+ return describe_chair_in_range(w,entity,&row,&player,36);
+}
+static uint32_t find_musician_chair(EmfWorld*w){
+ ChairScan scan;if(!chairs_near_player(w,&scan,6))return 0;
+ uint32_t chosen=0;double best=37;
+ for(size_t i=0;i<scan.count;i++){
+  SofTargetCandidate*r=&scan.rows[i];if(!musician_marker(w,r->entity))continue;
+  const double*p=r->saved.position;
+  double distance=sof_distance_squared(scan.player,(SofPoint){p[0],p[1],p[2]});
+  if(distance<best||(distance==best&&r->entity<chosen)){best=distance;chosen=r->entity;}
+ }
+ return chosen;
+}
+static void use_musician_chair(EmfWorld*w,uint32_t player,uint32_t chair,void*user){
+ (void)user;
+ if(player!=ctl.api->local_player()||!world_bound(sof_native_status())||!near_musician_chair(w,chair))return;
+ ctl.nearby_chair=chair;
+ sof_ui_open_chair(w,chair);
 }
 static bool was_departed(uint32_t npc){
  for(size_t i=0;i<ctl.recall.departed_count;i++)if(ctl.recall.departed[i]==npc)return true;return false;
@@ -246,6 +473,20 @@ static void observe_recall_report(RecallReport *report,const SofAssignmentView *
   }
  }
  format_recall_report(report);
+}
+static FestivalTrip*travel_find(const PartyGuest*);
+static bool travel_restart(void);
+static bool quiet_spectator(uint32_t npc);
+static bool auto_guest_included(uint32_t npc);
+static bool festival_chair_guest(EmfWorld*w,const SofResidentView*r,size_t n,const SofResidentView*guest,uint32_t chair){
+ if(!guest->spawned||!guest->entity||!auto_guest_included(guest->npc_id)||band_seat(guest->npc_id)||
+    (!sof_audience_supported(guest->npc_id)&&!quiet_spectator(guest->npc_id)))return false;
+ for(size_t j=0;j<n;j++)if(&r[j]!=guest&&r[j].spawned&&r[j].npc_id==guest->npc_id)return false;
+ const uint8_t*t=read_component(w,SOF_NPC_TEMPLATE_HASH,guest->entity,SOF_NPC_TEMPLATE_SIZE,true);
+ const uint8_t*d=read_component(w,SOF_NPC_DYNAMIC_HASH,guest->entity,SOF_NPC_DYNAMIC_SIZE,false);
+ const uint8_t*c=read_component(w,SOF_NPC_COMMON_HASH,guest->entity,SOF_NPC_COMMON_SIZE,false);
+ return t&&sof_reaction_id(t)==guest->npc_id&&d&&d[0]==9&&d[2]==2&&!sof_reaction_id(d+8)&&
+        c&&sof_reaction_id(c+64)==chair;
 }
 static bool skip_recall_seat(RecallReport *report,uint32_t npc,const char *reason){
  RecallResult *result=recall_result(report,npc);
@@ -301,7 +542,10 @@ static bool plan_recall(EmfWorld*w,const SofScene*scene,uint32_t only_npc,bool r
   if(!isfinite(status.day_hour)||status.day_hour<0||status.day_hour>=24||!isfinite(actor->sleep_hour)||!isfinite(actor->wake_hour)||actor->sleep_hour<0||actor->sleep_hour>=24||actor->wake_hour<0||actor->wake_hour>=24||actor->sleep_hour==actor->wake_hour){
    if(skip_recall_seat(report,saved->npc_id,"bedtime schedule is unverified"))continue;return false;
   }
-  if(sof_content_is_bedtime(status.day_hour,actor->sleep_hour,actor->wake_hour)){
+  bool night_invitation=ctl.ignore_bedtimes&&
+   ((!strcmp(scene->id,"music.solo")&&actor->npc_id==SOF_VALORY_ID)||
+    (!strcmp(scene->id,"party.here")&&ctl.party.directed));
+  if(sof_content_is_bedtime(status.day_hour,actor->sleep_hour,actor->wake_hour)&&!night_invitation){
    if(replace_seat&&scene->assignment_count==1){
     feedback("%s is at bedtime. Try again after %02u:%02u in-game.",actor->name,(unsigned)actor->wake_hour,(unsigned)(actor->wake_hour*60)%60);
     if(ctl.api->notify)ctl.api->notify("%s",ctl.status);
@@ -410,6 +654,22 @@ static bool plan_recall(EmfWorld*w,const SofScene*scene,uint32_t only_npc,bool r
   const RecallRow*blocker=NULL;for(size_t j=0;j<plan->count;j++)if(plan->rows[j].entity==row->owner){blocker=&plan->rows[j];break;}
   if(!blocker||blocker->existing){
    const SofResidentView*occupant=resident_by_entity(r,nr,row->owner);
+   /* Share only an unassigned natural seat with an invited guest. The existing
+    * lease check revalidates both the actor and the exact chair before release. */
+   if(ctl.party.band_only&&row->chair==ctl.party.musician_chair&&occupant)
+    ctl.stage_blocker=occupant->npc_id;
+   if(ctl.party.band_only&&row->chair==ctl.party.musician_chair&&row->npc==SOF_VALORY_ID&&
+      !strcmp(scene->id,"party.here")&&occupant&&!assignment(a,na,occupant->npc_id)){
+    for(size_t k=0;k<ctl.party.count;k++){
+     const PartyGuest*g=&ctl.party.guests[k];
+     if(g->npc==occupant->npc_id&&g->actor==row->owner)row->blocker=g->npc;
+    }
+    if(festival_chair_guest(w,r,nr,occupant,row->chair)&&
+       status.guest_pending!=occupant->npc_id&&status.guest_visiting!=occupant->npc_id&&
+       (ctl.ignore_bedtimes||!sof_sleep_window(status.day_hour,occupant->sleep_hour,occupant->wake_hour)))
+     row->blocker=occupant->npc_id;
+    if(row->blocker)continue;
+   }
    if(replace_seat&&occupant&&!sof_sleep_window(status.day_hour,occupant->sleep_hour,occupant->wake_hour)){
     plan->replacement_npc=occupant->npc_id;row->blocker=occupant->npc_id;continue;
    }
@@ -465,12 +725,29 @@ static bool queue_recall(const SofScene*scene,const RecallPlan*plan,uint64_t ori
  for(size_t i=0;i<plan->count;i++){
   const RecallRow *row=&plan->rows[i];
   RecallResult *result=recall_result(report,row->npc);
-  if(!row->existing&&!sof_native_seat_tagged(row->npc,row->chair,origin,recall_metres)){
+  bool stage=ctl.party.band_only&&row->npc==SOF_VALORY_ID&&!strcmp(scene->id,"party.here");
+  if(!row->existing&&!(stage?sof_native_stage_seat(row->npc,row->entity,row->chair,origin,recall_metres)
+                              :sof_native_seat_tagged(row->npc,row->chair,origin,recall_metres))){
    if(skip_recall_seat(report,row->npc,"seat request refused"))continue;
    for(size_t j=0;j<queued;j++)sof_native_release(npc[j]);
    feedback("Recall stopped; queued requests cancelled. Existing assignments retained.");return false;
   }
-  if(report)sof_native_mark_gathering(row->npc,row->chair,row->existing?row->origin:origin);
+  if(!strcmp(scene->id,"music.solo")&&row->npc==SOF_VALORY_ID)
+   sof_native_mark_gathering(row->npc,row->chair,row->existing?row->origin:origin,ctl.solo_guest.hours_changed);
+  if(report){
+   bool wake=false;
+   if(ctl.party.directed&&ctl.ignore_bedtimes&&!strcmp(scene->id,"party.here"))
+    for(size_t k=0;k<ctl.party.count;k++)if(ctl.party.guests[k].npc==row->npc&&ctl.party.guests[k].actor==row->entity)wake=ctl.party.guests[k].hours_changed;
+   sof_native_mark_gathering(row->npc,row->chair,row->existing?row->origin:origin,wake);
+  }
+  if(ctl.party.directed&&report&&!strcmp(scene->id,"party.here")){
+   for(size_t k=0;k<ctl.party.count;k++)if(ctl.party.guests[k].npc==row->npc){
+    PartyGuest*g=&ctl.party.guests[k];g->chair=row->chair;g->origin=row->existing?row->origin:origin;g->recruited=!row->existing;
+    FestivalTrip*trip=travel_find(g);if(trip&&g->recruited)trip->away=true;
+    break;
+   }
+  }else if(ctl.party.active&&report&&!strcmp(scene->id,"party.here")&&ctl.party.count<SOF_SCENE_ASSIGNMENTS)
+   ctl.party.guests[ctl.party.count++]=(PartyGuest){.npc=row->npc,.chair=row->chair,.origin=row->existing?row->origin:origin,.recruited=!row->existing};
   if(!row->existing)npc[queued++]=row->npc;
   if(result){result->chair=row->chair;result->origin=row->existing?row->origin:origin;result->outcome=RECALL_WAITING;}
  }
@@ -556,7 +833,7 @@ static bool begin_recall(EmfWorld*w,const SofScene*scene,uint32_t only_npc,uint6
   report->count=scene->assignment_count;
   for(size_t i=0;i<report->count;i++)report->rows[i].npc=scene->assignments[i].npc_id;
  }
- unsigned recall_metres=report?gathering_range():0;
+ unsigned recall_metres=(report||!strcmp(scene->id,"music.solo"))?gathering_range():0;
  RecallPlan plan;if(!plan_recall(w,scene,only_npc,replace_seat,recall_metres,report,true,&plan)){
   if(report)stop_unqueued_recall(report,"arrangement could not be checked safely");return false;
  }
@@ -713,6 +990,7 @@ static bool dispatch(EmfWorld*w,const SofUiRequest*q,void*user){
  }
  if(q->action==SOF_UI_SET_RECALL_RANGE&&(q->recall_metres>SOF_RECALL_DEFAULT_METRES||!sof_recall_range_valid(q->recall_metres)))return false;
  Intent*i=&ctl.intents[ctl.pending++];*i=(Intent){.action=q->action,.npc_id=q->npc_id,.enabled=q->enabled,.session=ctl.session,.recall_metres=q->recall_metres};
+ if(q->action==SOF_UI_CHAIR_SOLO||q->action==SOF_UI_INVITE_BAND||q->action==SOF_UI_FESTIVAL_SHOW)i->target=q->chair_entity;
  if(q->action==SOF_UI_SEAT_AT_TARGET){i->target=ctl.ui_target.entity;i->expected=ctl.ui_target.saved;}
  if(q->action==SOF_UI_SCENE_RENAME)snprintf(i->name,sizeof i->name,"%s",q->name);
  snprintf(i->key,sizeof i->key,"%s",q->key?q->key:"");feedback("Command queued.");return true;
@@ -773,9 +1051,76 @@ bool sof_native_external_request_seat(EmfWorld*w,uint32_t npc,uint32_t chair){
  *i=(Intent){.action=SOF_UI_SEAT_AT_TARGET,.npc_id=npc,.session=s.session,.target=chair,.expected=target.saved};
  return true;
 }
+static void start_party(EmfWorld*w,SofNativeStatus s,const char*song,bool directed,uint32_t stage_chair);
+static void end_party(EmfWorld*w);
+static void open_barrel_wheel(EmfWorld*w,uint32_t player,uint32_t entity,void*user);
 static void execute(EmfWorld*w,const Intent*i){
  if(i->action==SOF_ACTION_MUSIC_STOP){music_user_stop();return;}
  SofNativeStatus s=sof_native_status();if(i->session!=s.session||!world_bound(s)){feedback("Command refused: this session/world is not bound to its configured profile.");return;}
+ if(i->action==SOF_UI_CHAIR_SOLO){
+  if(!s.authorized||ctl.party.active||!near_musician_chair(w,i->target)||!sof_music_song(&ctl.songs,i->key))return;
+  SofResidentView roster[SOF_UI_MAX_RESIDENTS];size_t n=sof_native_residents(roster,SOF_UI_MAX_RESIDENTS);
+  const SofResidentView*valory=resident(roster,n<SOF_UI_MAX_RESIDENTS?n:SOF_UI_MAX_RESIDENTS,SOF_VALORY_ID);
+  SofTargetCandidate seat;
+  if(!valory){feedback("Valory is away.");return;}
+  if(!describe_chair(w,i->target,&seat)||(seat.owner&&seat.owner!=valory->entity)){feedback("The Musician's Chair is occupied.");return;}
+  if(!controls(s)&&!sof_native_arm(true)){feedback("Chair controls could not be enabled.");return;}
+  if(ctl.solo_guest.actor!=valory->entity){
+   party_sleep_hours(w,&ctl.solo_guest,0,false);
+   ctl.solo_guest=(PartyGuest){.npc=SOF_VALORY_ID,.actor=valory->entity};
+  }
+  party_sleep_hours(w,&ctl.solo_guest,s.day_hour,ctl.ignore_bedtimes);
+  SofAssignmentView held;
+  if(!music_performer(sof_native_status(),&held)||held.chair!=i->target){
+   SofScene solo={.id="music.solo",.assignment_count=1};snprintf(solo.name,sizeof solo.name,"Musician's Chair");
+   solo.assignments[0]=(SofSavedAssignment){SOF_VALORY_ID,seat.saved};
+   if(!begin_recall(w,&solo,0,0,true)){if(!ctl.solo_playing&&!ctl.solo_pending)party_sleep_hours(w,&ctl.solo_guest,0,false);return;}
+  }
+  ctl.solo_pending=i->target;ctl.solo_deadline=GetTickCount64()+60000;
+  snprintf(ctl.solo_song,sizeof ctl.solo_song,"%s",i->key);
+  feedback("Waiting for Valory to take the Musician's Chair.");return;
+ }
+ if(i->action==SOF_UI_FESTIVAL_SHOW){
+  if(!s.authorized||!near_musician_chair(w,i->target)||ctl.party.festival_act||ctl.party.audience.tail)return;
+  if(!ctl.api->setting_int||!ctl.api->setting_set||
+     ctl.api->setting_int("band_reference","festival_score_version",0)!=2){
+   feedback("Enable Living Village - Festival Lights in EMF and restart the game.");return;
+  }
+  if(!festival_audio_ready()){
+   feedback("Festival music is incomplete. Follow the music setup in START HERE.md, then restart the game.");return;
+  }
+  if(ctl.songs.count==SOF_MUSIC_MAX_SONGS&&ctl.api->setting_int("band_reference","festival_borrowed_stars",0)!=1){
+   feedback("Update Living Village - Festival Lights for The Borrowed Stars and restart the game.");return;
+  }
+  const char*first=ctl.songs.songs[0].id;
+  if(!ctl.party.active)start_party(w,s,first,true,i->target);
+  if(ctl.party.band_only&&ctl.party.musician_chair==i->target){
+   ctl.party.festival_act=1;ctl.party.festival_cued=false;
+   ctl.party.audience=(FestivalAudience){.active=true,.seed=(uint32_t)GetTickCount64()^ctl.session^0x23dd8fe7u};
+   ctl.party.festival_ready_deadline=GetTickCount64()+20000;
+   snprintf(ctl.party.song,sizeof ctl.party.song,"%s",first);
+   /* Upgrading Play Band must use the same opening gate as a fresh show. */
+   if(ctl.music.active)music_stop();
+   ctl.party.attempted_music=ctl.party.owns_music=false;
+   ctl.travel.conducting=0;
+   feedback("Festival Show: summoning %zu of 5 musicians. Clear the stage and put away the staff.",ctl.party.count);
+  }
+  return;
+ }
+ if(i->action==SOF_UI_INVITE_BAND){
+  if(s.authorized&&near_musician_chair(w,i->target)&&sof_music_song(&ctl.songs,i->key))start_party(w,s,i->key,true,i->target);
+  return;
+ }
+ if(i->action==SOF_UI_PARTY_START||i->action==SOF_UI_BANQUET){start_party(w,s,i->key,i->action==SOF_UI_PARTY_START,0);return;}
+ if(i->action==SOF_UI_PARTY_END){end_party(w);return;}
+ if(i->action==SOF_UI_PARTY_FIREWORKS){
+  if(controls(s)&&ctl.party.directed&&ctl.party.barrel){
+   sof_ui_close();open_barrel_wheel(w,ctl.api->local_player(),ctl.party.barrel,NULL);
+  }
+  return;
+ }
+ if(ctl.party.active&&(i->action==SOF_UI_RELEASE_ALL||i->action==SOF_UI_SCENE_RECALL||
+    i->action==SOF_UI_AUTO_SEAT||i->action==SOF_UI_SET_ARMED))end_party(w);
  if(i->action==SOF_UI_SEAT_AT_TARGET||i->action==SOF_UI_RELEASE||i->action==SOF_UI_RELEASE_ALL||i->action==SOF_UI_SCENE_RECALL||i->action==SOF_UI_SET_ARMED)cancel_recall();
  if(i->action==SOF_UI_SET_ARMED){
   if(!i->enabled){ctl.routines=false;reset_routine_history();}
@@ -786,11 +1131,12 @@ static void execute(EmfWorld*w,const Intent*i){
  if(i->action==SOF_UI_SET_AUTO_GUEST){set_auto_guest(i->npc_id,i->enabled);return;}
  if(!controls(s)){feedback("Enable resident controls first.");return;}
  if(i->action==SOF_UI_WARDROBE_LINK||i->action==SOF_UI_WARDROBE_CLEAR){
+  if(ctl.party.active||ctl.travel.deadline||ctl.returning.count){feedback("Change outfits after guests return.");return;}
   lv_action(w,s,i->npc_id,i->action==SOF_UI_WARDROBE_CLEAR);return;
  }
  if(i->action==SOF_UI_GATHERING_BEDTIME){set_gathering_bedtime(i->enabled);return;}
  if(i->action==SOF_UI_MUSIC_REPEAT){ctl.repeat_song=i->enabled;return;}
- if(i->action==SOF_ACTION_MUSIC_START){music_start(w,s,GetTickCount64(),i->key);return;}
+ if(i->action==SOF_ACTION_MUSIC_START){ctl.party.owns_music=false;ctl.party.attempted_music=true;music_start(w,s,GetTickCount64(),i->key);return;}
  switch(i->action){
  case SOF_UI_SELECT:feedback(sof_native_select(i->npc_id)?"Resident selected.":"Resident selection refused.");break;
  case SOF_UI_SEAT_AT_TARGET:{
@@ -812,8 +1158,11 @@ static void execute(EmfWorld*w,const Intent*i){
   ctl.auto_revision=ctl.content_revision;
   ctl.auto_aim=true;ctl.auto_preview_ready=false;ctl.auto_preview_after=0;
   feedback("Aim down at the floor and press F9 to seat guests for %s.",ctl.auto_scene.name);break;
- case SOF_UI_SCENE_CAPTURE:capture_scene(w,i->key);break;
+ case SOF_UI_SCENE_CAPTURE:
+  if(ctl.party.festival_act||ctl.party.audience.tail){feedback("End the Festival before saving a layout.");break;}
+  capture_scene(w,i->key);break;
  case SOF_UI_SCENE_SAVE_SEAT:
+  if(ctl.party.festival_act||ctl.party.audience.tail){feedback("End the Festival before updating a seat.");break;}
   save_resident_seat(w,i->key,i->npc_id);
   if(!ctl.recall.active){
    memset(&ctl.recall_report,0,sizeof ctl.recall_report);
@@ -879,12 +1228,13 @@ static bool bedtime_path(wchar_t path[SOF_WORLD_PATH]){
 }
 static void load_gathering_bedtime(void){
  wchar_t path[SOF_WORLD_PATH];char bytes[2];DWORD count;
+ ctl.ignore_bedtimes=false;
  if(bedtime_path(path)){
   HANDLE f=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
   if(f!=INVALID_HANDLE_VALUE){
    ctl.ignore_bedtimes=ReadFile(f,bytes,sizeof bytes,&count,NULL)&&count==1&&bytes[0]=='1';
    CloseHandle(f);
-  }
+  }else if(GetLastError()==ERROR_FILE_NOT_FOUND)ctl.ignore_bedtimes=true;
  }
  sof_native_gathering_bedtime(ctl.ignore_bedtimes);
 }
@@ -894,7 +1244,7 @@ static void set_gathering_bedtime(bool ignore){
   feedback("Could not save this world's bedtime setting.");return;
  }
  ctl.ignore_bedtimes=ignore;sof_native_gathering_bedtime(ignore);
- feedback(ignore?"Seated gathering guests can stay overnight.":"Normal bedtimes apply.");
+ feedback(ignore?"Invited guests can wake and stay up during gatherings.":"Guests follow normal bedtimes.");
 }
 static bool auto_guest_path(wchar_t path[SOF_WORLD_PATH]){
  int n=swprintf(path,SOF_WORLD_PATH,L"%ls.auto-guests-%hs.json",ctl.world.content_file_w,ctl.world.identity);
@@ -962,7 +1312,7 @@ static bool chair_before(const SofTargetCandidate*a,const SofTargetCandidate*b,S
  if(pa.y!=pb.y)return pa.y<pb.y;
  return strcmp(a->saved.fingerprint,b->saved.fingerprint)<0;
 }
-static bool plan_auto_seats(EmfWorld*w,SofPoint center,const SofScene*destination,SofScene*scene,size_t*usable){
+static bool plan_auto_seats(EmfWorld*w,SofPoint center,const SofScene*destination,SofScene*scene,size_t*usable,bool overnight){
  *scene=(SofScene){0};
  if(destination){
   snprintf(scene->id,sizeof scene->id,"%s",destination->id);
@@ -989,7 +1339,7 @@ static bool plan_auto_seats(EmfWorld*w,SofPoint center,const SofScene*destinatio
  const SofScene*previous=destination?sof_scene_find(&ctl.content,destination->id):NULL;
  uint32_t free_npcs[SOF_UI_MAX_RESIDENTS];size_t free_count=0;
  for(size_t i=0;i<nr&&scene->assignment_count<SOF_SCENE_ASSIGNMENTS;i++){
-  if(!r[i].spawned||!auto_guest_included(r[i].npc_id)||sof_sleep_window(hour,r[i].sleep_hour,r[i].wake_hour))continue;
+  if(!r[i].spawned||!auto_guest_included(r[i].npc_id)||(!overnight&&sof_sleep_window(hour,r[i].sleep_hour,r[i].wake_hour)))continue;
   const SofAssignmentView*held=assignment(a,na,r[i].npc_id);
   if(held){
    if(held->status==SOF_STATUS_HOLDING)for(size_t j=0;j<chairs.count;j++){
@@ -1020,6 +1370,788 @@ static bool plan_auto_seats(EmfWorld*w,SofPoint center,const SofScene*destinatio
   scene->assignments[scene->assignment_count++]=(SofSavedAssignment){free_npcs[i],chairs.rows[best].saved};free_chairs[best]=false;
  }
  return true;
+}
+static void return_social_clock(EmfWorld*w,PartyGuest*g){
+ if(!g->early_check)return;
+ const uint8_t*t=read_component(w,SOF_NPC_TEMPLATE_HASH,g->actor,SOF_NPC_TEMPLATE_SIZE,true);
+ uint32_t npc=0;if(t)memcpy(&npc,t,4);
+ if(npc==g->npc){
+  uint8_t*b=read_component(w,SOF_NPC_DYNAMIC_HASH,g->actor,SOF_NPC_DYNAMIC_SIZE,false);
+  int64_t current=0;if(b)memcpy(&current,b+32,8);
+  if(b&&current==g->early_check)memcpy(b+32,&g->prior_check,8);
+ }
+ g->early_check=0;
+}
+/* Prop_Explosive_Barrel01 and its server SpawnEntityOnDestroy.spawnEntity on build 1317040. */
+static const uint8_t red_barrel[]={0xd4,0x79,0x53,0xe9,0xa5,0x82,0xee,0x47,0x8a,0x95,0xa5,0x2f,0xda,0xc8,0xf2,0xa0};
+static const uint8_t barrel_destroy_effect[]={0x37,0x54,0x50,0x4e,0xc0,0xb9,0xe8,0x49,0x94,0x50,0x4c,0x7b,0x10,0xd6,0x04,0xc1};
+static bool own_barrel(EmfWorld*w,uint32_t id){
+ if(!id)return false;
+ const uint8_t*on_destroy=read_component(w,0x84b628aeu,id,20,false);
+ return on_destroy&&!memcmp(on_destroy,barrel_destroy_effect,16)&&read_component(w,1105623274u,id,1,false);
+}
+static void remove_barrel(EmfWorld*w){
+ VillageParty*p=&ctl.party;
+ if(own_barrel(w,p->barrel)){
+  if(p->offered&&ctl.api->offer_remove)ctl.api->offer_remove(w,p->barrel);
+  if(ctl.api->destroy)ctl.api->destroy(w,p->barrel);
+  if(ctl.api->log)ctl.api->log("resident_controls","Party barrel removed id=%u",p->barrel);
+ }
+ p->barrel=0;p->offered=false;
+}
+/* 1317040 ActiveNpcState.sleepSetup holds two FloatRanges. Sleep exit
+ * can happen entirely between controller samples. Require both clocks to
+ * have been rolled by a floor performer, within its own authored bounds. */
+static bool stage_schedule_roll(const uint8_t*t,const PartyGuest*g,const float hours[2]){
+ if(!ctl.party.festival_act||!g->actor||g->npc==SOF_VALORY_ID||!band_seat(g->npc))return false;
+ float ranges[4];memcpy(ranges,t+0xa8,sizeof ranges);
+ for(unsigned i=0;i<2;i++){
+  float low=ranges[2*i],high=ranges[2*i+1];
+  if(!(low>=0&&low<high&&high<=24&&hours[i]>=low&&hours[i]<=high&&hours[i]<24)||
+     hours[i]==g->normal_hours[i]||hours[i]==g->lent_hours[i])return false;
+ }
+ return ranges[0]>ranges[3];
+}
+/* NpcCommon is per-actor, server-only and do_not_save on 1317040.
+ * During the resident's normal sleep window, lend it the opposite window so
+ * the native worker itself can finish sleeping and choose its next activity. */
+static void party_sleep_schedule(EmfWorld*w,PartyGuest*g,double hour,bool overnight,bool on_stage){
+ if(g->hours_superseded||(!overnight&&!g->hours_changed))return;
+ const uint8_t*t=read_component(w,SOF_NPC_TEMPLATE_HASH,g->actor,SOF_NPC_TEMPLATE_SIZE,true);
+ uint32_t npc=0;if(t)memcpy(&npc,t,sizeof npc);
+ if(!npc||npc!=g->npc)return;
+ uint8_t*c=read_component(w,SOF_NPC_COMMON_HASH,g->actor,SOF_NPC_COMMON_SIZE,false);
+ if(!c)return;
+ float current[2];memcpy(current,c+80,sizeof current);
+ bool festival=ctl.api->teleport&&ctl.party.band_only;
+ if(g->hours_changed&&memcmp(current,g->lent_hours,sizeof current)){
+  g->hours_changed=false;
+  bool observed=g->forecast_wake&&current[0]>=18&&current[0]<24&&current[1]>=3&&current[1]<=11;
+  if(!festival||!overnight||(!observed&&!stage_schedule_roll(t,g,current))){
+   g->hours_superseded=true;return;
+  }
+  if(ctl.api->log)ctl.api->log("resident_controls","Festival wake schedule npc=%u actor=%u hours=%.2f/%.2f",npc,g->actor,current[0],current[1]);
+ }
+ if(festival&&overnight){
+  const uint8_t*d=read_component(w,SOF_NPC_DYNAMIC_HASH,g->actor,SOF_NPC_DYNAMIC_SIZE,false);
+  g->forecast_wake=d&&d[0]==8;
+ }
+ const float*normal=g->hours_changed?g->normal_hours:current;
+ bool valid=hour>=0&&hour<24&&normal[0]>=0&&normal[0]<24&&normal[1]>=0&&normal[1]<24&&normal[0]!=normal[1];
+ /* A clock jump can queue a bed path before the next audience sample.
+  * Only a verified stationary spectator borrows the window ahead of dusk. */
+ bool adjust=overnight&&valid&&((festival&&on_stage)||sof_sleep_window(hour,normal[0],normal[1]));
+ if(adjust==g->hours_changed)return;
+ if(adjust){
+  memcpy(g->normal_hours,current,sizeof current);
+  /* The stock overnight check can still send a reversed schedule to
+   * bed. Keep sleep later than the current hour and wake at midnight. */
+  g->lent_hours[0]=festival?23.999998f:current[1];
+  g->lent_hours[1]=festival?0.f:current[0];
+  memcpy(c+80,g->lent_hours,sizeof current);
+ }else memcpy(c+80,g->normal_hours,sizeof current);
+ g->hours_changed=adjust;
+ if(ctl.api->log)ctl.api->log("resident_controls","Gather bedtime npc=%u actor=%u %s hours=%.2f/%.2f",npc,g->actor,adjust?"deferred":"restored",g->normal_hours[0],g->normal_hours[1]);
+}
+static void party_sleep_hours(EmfWorld*w,PartyGuest*g,double hour,bool overnight){
+ party_sleep_schedule(w,g,hour,overnight,false);
+}
+static void audience_end(EmfWorld*w);
+static FestivalTrip*travel_register(EmfWorld*,const PartyGuest*,bool);
+static void travel_end(EmfWorld*);
+static bool travel_ready(EmfWorld*,FestivalTrip*,const SofResidentView*,uint64_t,bool,bool);
+static void end_party(EmfWorld*w){
+ if(!ctl.party.active)return;
+ stop_festival_score();
+ travel_end(w);
+ audience_end(w);
+ stop_band(w);
+ for(unsigned i=0;i<SOF_BAND_COUNT-1;i++)if(floor_marks[i].entity)floor_marks[i].retiring=true;
+ if(ctl.recall.active&&!strcmp(ctl.recall.scene.id,"party.here"))cancel_recall();
+ SofAssignmentView live[SOF_MAX_ASSIGNMENTS];
+ size_t count=sof_native_assignments(live,SOF_MAX_ASSIGNMENTS);
+ if(count>SOF_MAX_ASSIGNMENTS)count=SOF_MAX_ASSIGNMENTS;
+ for(size_t i=0;i<ctl.party.count;i++){
+  PartyGuest*g=&ctl.party.guests[i];
+  party_sleep_hours(w,g,0,false);
+  return_social_clock(w,g);
+  if(g->path&&ctl.api->path_cancel)ctl.api->path_cancel(g->path);
+  const SofAssignmentView*a=assignment(live,count,g->npc);
+  if(g->move&&ctl.api->villager_move_cancel)ctl.api->villager_move_cancel(g->move);
+  if(g->recruited&&a&&a->origin_tag==g->origin&&a->chair==g->chair)sof_native_release(g->npc);
+ }
+ if(ctl.party.site_query&&ctl.api->path_cancel)ctl.api->path_cancel(ctl.party.site_query);
+ remove_barrel(w);
+ if(ctl.party.owns_music)music_stop();
+ memset(&ctl.party,0,sizeof ctl.party);
+ feedback(ctl.travel.deadline?"Show ended. Guests are heading home.":"The party has ended.");
+}
+
+static uint32_t party_random(void);
+static bool band_has_room(EmfWorld*w,uint32_t chair,bool overnight,double hour);
+static bool musician_in_range(EmfWorld*w,const SofResidentView*r,SofPoint center,double range){
+ if(sof_distance_squared(center,(SofPoint){r->x,r->y,r->z})<=range*range)return true;
+ const uint8_t*t=read_component(w,SOF_NPC_TEMPLATE_HASH,r->entity,SOF_NPC_TEMPLATE_SIZE,true);
+ uint32_t npc=0;if(t)memcpy(&npc,t,sizeof npc);
+ if(npc!=r->npc_id)return false;
+ const void*saved=read_component(w,SOF_NPC_SAVED_HASH,r->entity,SOF_NPC_SAVED_SIZE,false);
+ if(!saved)return false;
+ float home[3];memcpy(home,saved,sizeof home);
+ return sof_distance_squared(center,(SofPoint){home[0],home[1],home[2]})<=range*range;
+}
+static void start_party(EmfWorld*w,SofNativeStatus s,const char*song,bool directed,uint32_t stage_chair){
+ if(ctl.party.active)return;
+ if(ctl.auto_aim||ctl.auto_pending||ctl.recall.active){feedback("Finish the current gathering first.");return;}
+ if(!stage_chair&&(!ctl.guest_list_valid||(!ctl.guests.all&&!ctl.guests.count))){feedback("Choose party participants first.");return;}
+ const void*t=read_component(w,SOF_CURRENT_TRANSFORM_HASH,ctl.api->local_player(),SOF_CURRENT_TRANSFORM_SIZE,false);
+ if(!t){feedback("Your position is unavailable.");return;}
+ int64_t pos[3];memcpy(pos,t,sizeof pos);SofPoint center=fixed_position(pos);
+ SofScene scene={0};size_t usable=0;
+ bool overnight=directed&&ctl.ignore_bedtimes;
+ if(stage_chair){
+  SofTargetCandidate seat;
+  if(!describe_chair(w,stage_chair,&seat))return;
+  center=(SofPoint){seat.saved.position[0],seat.saved.position[1],seat.saved.position[2]};
+  if(!band_has_room(w,stage_chair,overnight,s.day_hour)){
+   feedback("Not enough room for the band. Clear the floor spots around the Musician's Chair.");return;
+  }
+  scene.assignment_count=1;scene.assignments[0]=(SofSavedAssignment){SOF_VALORY_ID,seat.saved};
+ }else if(!plan_auto_seats(w,center,NULL,&scene,&usable,overnight)||!scene.assignment_count){
+  feedback("Stand within six metres of free chairs with eligible guests available.");return;
+ }
+ if((ctl.travel.deadline&&!stage_chair)||(stage_chair&&!travel_restart())){
+  feedback("A guest is still in transit. Try again in a moment.");return;
+ }
+ if(!controls(s)&&(!s.authorized||!sof_native_arm(true))){feedback("Party controls are unavailable in this world.");return;}
+ snprintf(scene.id,sizeof scene.id,"party.here");
+ snprintf(scene.name,sizeof scene.name,"Village party");
+ uint64_t now=GetTickCount64();
+ ctl.solo_pending=ctl.solo_playing=0;
+ ctl.party=(VillageParty){.active=true,.center=center,.random=(uint32_t)(now^s.session)^0x734f91bdu};
+ snprintf(ctl.party.song,sizeof ctl.party.song,"%s",song?song:"");
+ snprintf(ctl.party.status,sizeof ctl.party.status,"Gathering %zu guests at nearby chairs.",scene.assignment_count);
+ if(directed){
+  VillageParty*p=&ctl.party;p->directed=true;p->venue=scene;p->band_only=stage_chair!=0;p->musician_chair=stage_chair?stage_chair:find_musician_chair(w);p->intensity=BARREL_CONFETTI;p->next_cue=now+30000;
+  /* The same-floor aim used by Auto-Seat, bounded to the party the player started. */
+  SofPoint aim;if(sof_native_aim_floor(&aim)&&sof_distance_squared(aim,center)>=4&&sof_distance_squared(aim,center)<=49)p->station=aim;
+  else{
+   float rotation[4];memcpy(rotation,(const uint8_t*)t+24,sizeof rotation);
+   double dx=2*(rotation[0]*rotation[2]+rotation[1]*rotation[3]),dz=1-2*(rotation[0]*rotation[0]+rotation[1]*rotation[1]);
+   double length=hypot(dx,dz);if(!isfinite(length)||length<.1){dx=0;dz=1;length=1;}
+   p->station=(SofPoint){center.x+4*dx/length,center.y,center.z+4*dz/length};
+  }
+  SofResidentView roster[SOF_UI_MAX_RESIDENTS];size_t n=sof_native_residents(roster,SOF_UI_MAX_RESIDENTS);
+  for(size_t i=0;i<n&&i<SOF_UI_MAX_RESIDENTS&&p->count<SOF_SCENE_ASSIGNMENTS;i++){
+   const SofResidentView*r=&roster[i];
+   if(!r->spawned||(stage_chair?!band_seat(r->npc_id):!auto_guest_included(r->npc_id))||(!overnight&&sof_sleep_window(s.day_hour,r->sleep_hour,r->wake_hour)))continue;
+   /* The chair invites the named cast across the loaded world. The range
+    * still limits ordinary gatherings and chair searches. */
+   if(!r->entity||(!stage_chair&&sof_distance_squared(center,(SofPoint){r->x,r->y,r->z})>pow(gathering_range(),2)))continue;
+   PartyGuest*g=&p->guests[p->count++];
+   *g=(PartyGuest){.npc=r->npc_id,.actor=r->entity,.due=now+party_random()%2500};
+   if(stage_chair)travel_register(w,g,false);
+   if(overnight)party_sleep_hours(w,g,s.day_hour,true);
+  }
+  if(stage_chair){
+   bool lead=false;for(size_t i=0;i<p->count;i++)if(p->guests[i].npc==SOF_VALORY_ID)lead=true;
+   if(!lead){end_party(w);feedback(overnight?"Valory is unavailable in this world.":"Check Valory's availability and the guest bedtime setting.");return;}
+   p->festival_ready_deadline=now+20000;p->festival_retry=now+3500;
+   SofAssignmentView held;
+   if(!music_performer(sof_native_status(),&held)||held.chair!=stage_chair){
+    ctl.stage_blocker=0;
+    if(!recall_scene(w,&scene,0,0)){
+     const char*reason=ctl.recall_report.count?ctl.recall_report.rows[0].reason:NULL;
+     end_party(w);
+     if(ctl.stage_blocker)feedback("%s has the Musician's Chair. Free it for Valory and start again.",sof_native_resident_name(ctl.stage_blocker));
+     else feedback("Valory needs the Musician's Chair. %s",reason?reason:"Check her seat assignment.");
+     return;
+    }
+   }
+   feedback("Invited %zu of 5 musicians. Put away building tools and leave the stage clear.",p->count);return;
+  }
+  if(p->count){feedback("Party started with %zu guests.",p->count);return;}
+ }
+ if(directed||!recall_scene(w,&scene,0,0)){
+  memset(&ctl.party,0,sizeof ctl.party);
+  if(!s.armed)sof_native_arm(false);
+ }
+}
+
+/* Native, short-lived placement items. The byte order matches the game's Windows GUID layout. */
+static const uint8_t party_props[][16]={
+ {0x60,0xca,0xd1,0xe0,0xed,0x11,0x4e,0x4a,0x9b,0x42,0x18,0xf0,0x28,0xae,0x0f,0xa4}, /* blue firework */
+ {0xf7,0x5f,0x10,0xd7,0x9f,0x66,0x14,0x45,0x91,0x01,0xc8,0xb9,0x9a,0x9f,0x27,0xfc}, /* green firework */
+ {0x56,0x7d,0xd1,0x7e,0x2f,0x01,0xd9,0x43,0xa3,0xfb,0xe2,0xb2,0x95,0x4e,0x8b,0x98}, /* blue confetti */
+ {0xcc,0x32,0xe6,0x08,0xcc,0x60,0xd3,0x42,0x8c,0x4d,0xc0,0x6f,0x66,0x30,0x0f,0x77}  /* red confetti */
+};
+static uint32_t party_random(void){
+ ctl.party.random=ctl.party.random*1664525u+1013904223u;
+ return ctl.party.random>>8;
+}
+/* The retained build's reflected DynamicActiveNpcState and DynamicNpcSocializing.
+ * Observe both ends of an encounter; a reservation or a greeting alone is ambiguous. */
+typedef struct {uint8_t state,decision,phase;uint32_t target;} PartyObservation;
+static PartyObservation observe_party_actor(EmfWorld*w,uint32_t actor){
+ PartyObservation o={0};
+ const uint8_t*b=read_component(w,SOF_NPC_DYNAMIC_HASH,actor,SOF_NPC_DYNAMIC_SIZE,false);
+ if(b){o.state=b[0];o.decision=b[2];o.phase=b[12];memcpy(&o.target,b+8,4);}
+ return o;
+}
+static bool conversation_member(const uint8_t*group,uint32_t actor){
+ for(unsigned i=0;i<8;i++){uint32_t slot;memcpy(&slot,group+40+i*16,4);if(slot==actor)return true;}
+ return false;
+}
+static uint32_t party_partner(EmfWorld*w,size_t index,const PartyObservation observations[]){
+ VillageParty*p=&ctl.party;PartyObservation o=observations[index];
+ if(o.state!=11||!o.target)return 0;
+ const uint8_t*group=read_component(w,0x6f47ade9u,o.target,168,false);
+ if(!group||!conversation_member(group,p->guests[index].actor))return 0;
+ for(size_t j=0;j<p->count;j++)
+  if(j!=index&&observations[j].state==11&&observations[j].target==o.target&&conversation_member(group,p->guests[j].actor))return p->guests[j].npc;
+ return 0;
+}
+static bool party_available(PartyObservation o){return (o.state==3||o.state==7)&&o.decision!=4;}
+/* The native direct-seat invitation also accepts AvoidBuildingCursor (14).
+ * A player can keep the staff equipped while inviting musicians. */
+static bool can_route_guest(PartyObservation o,bool stage){
+ return !o.target&&(party_available(o)||o.state==13||(stage&&o.state==14));
+}
+static bool party_on_floor(const SofResidentView*r,SofPoint center,double radius){
+ double dx=r->x-center.x,dz=r->z-center.z;
+ return fabs(r->y-center.y)<=1.6&&dx*dx+dz*dz<=radius*radius;
+}
+static int floor_part(uint32_t npc){
+ for(unsigned slot=1;slot<SOF_BAND_COUNT;slot++)if(band_member(slot)==npc)return (int)slot-1;
+ return -1;
+}
+static bool chair_floor_spot(EmfWorld*w,uint32_t chair,uint32_t npc,SofPoint*out,float*yaw){
+ int index=floor_part(npc);if(index<0)return false;
+ const FloorPart*part=&floor_parts[index];
+ if(!chair||!musician_marker(w,chair))return false;
+ const uint8_t*t=read_component(w,SOF_CURRENT_TRANSFORM_HASH,chair,SOF_CURRENT_TRANSFORM_SIZE,false);
+ if(!t)return false;
+ int64_t xyz[3];float q[4];memcpy(xyz,t,sizeof xyz);memcpy(q,t+24,sizeof q);
+ double dx=1-2*(q[1]*q[1]+q[2]*q[2]),dz=2*(q[0]*q[2]-q[3]*q[1]);
+ double len=hypot(dx,dz);if(!isfinite(len)||len<.5)return false;
+ *out=fixed_position(xyz);
+ out->x+=(part->across*dx-part->forward*dz)/len;
+ out->z+=(part->across*dz+part->forward*dx)/len;
+ /* Face a listener six metres in front of the chair, including when it is rotated. */
+ if(yaw)*yaw=(float)((atan2(-dz,dx)+atan2(-part->across,6.0-part->forward))*180.0/acos(-1.0));
+ return true;
+}
+static bool musician_spot(EmfWorld*w,uint32_t npc,SofPoint*out,float*yaw){
+ return chair_floor_spot(w,ctl.party.musician_chair,npc,out,yaw);
+}
+static bool band_has_room(EmfWorld*w,uint32_t chair,bool overnight,double hour){
+ if(!ctl.api->block_at)return true;
+ SofResidentView roster[SOF_UI_MAX_RESIDENTS];
+ size_t count=sof_native_residents(roster,SOF_UI_MAX_RESIDENTS);
+ /* Include distant performers in the same clearance check. */
+ /* Check body clearance before touching a chair assignment. The route callback
+    separately checks reachable ground before creating an actual floor mark. */
+ static const float footprint[][2]={{0,0},{-.32f,-.32f},{-.32f,.32f},{.32f,-.32f},{.32f,.32f}};
+ static const float heights[]={.45f,.95f,1.45f};
+ for(size_t i=0;i<count&&i<SOF_UI_MAX_RESIDENTS;i++){
+  const SofResidentView*r=&roster[i];
+  if(!r->spawned||floor_part(r->npc_id)<0||(!overnight&&sof_sleep_window(hour,r->sleep_hour,r->wake_hour)))continue;
+  if(!r->entity)continue;
+  SofPoint spot;
+  if(!chair_floor_spot(w,chair,r->npc_id,&spot,NULL))return false;
+  for(size_t j=0;j<sizeof footprint/sizeof footprint[0];j++){
+   for(size_t k=0;k<sizeof heights/sizeof heights[0];k++){
+    EmfBlockInfo block={.size=sizeof block};
+    if(ctl.api->block_at(w,(float)spot.x+footprint[j][0],(float)spot.y+heights[k],(float)spot.z+footprint[j][1],&block)
+       &&(block.kind==EMF_BLOCK_BUILDING||block.kind==EMF_BLOCK_TERRAIN))return false;
+   }
+  }
+ }
+ return true;
+}
+static bool owned_floor_mark(EmfWorld*w,const FloorMark*m){
+ const void*stamp=m->entity?read_component(w,1480156067u,m->entity,8,false):NULL;
+ return stamp&&m->stamp>0&&!memcmp(stamp,&m->stamp,8);
+}
+static void retire_floor_marks(EmfWorld*w){
+ for(unsigned i=0;i<SOF_BAND_COUNT-1;i++){
+  FloorMark*m=&floor_marks[i];if(!m->retiring)continue;
+  if(owned_floor_mark(w,m)){
+   const uint8_t*d=read_component(w,SOF_CHAIR_DYNAMIC_HASH,m->entity,SOF_CHAIR_DYNAMIC_SIZE,false);
+   if(d&&band_u32(d,24))continue;
+   SofAssignmentView rows[SOF_MAX_ASSIGNMENTS];size_t n=sof_native_assignments(rows,SOF_MAX_ASSIGNMENTS);
+   const SofAssignmentView*a=assignment(rows,n>SOF_MAX_ASSIGNMENTS?SOF_MAX_ASSIGNMENTS:n,band_member(i+1));
+   if(a&&a->chair==m->entity)continue;
+   if(!ctl.api->destroy(w,m->entity))continue;
+   if(ctl.api->log)ctl.api->log("resident_controls","Released floor mark %u",m->entity);
+  }
+  *m=(FloorMark){0};
+ }
+}
+static void seat_floor_performer(EmfWorld*w,PartyGuest*g,const EmfPathPoint*point,float yaw){
+ static const uint8_t guid[]={0xd6,4,0x7c,3,0xf8,0x6e,0x97,0x4e,0x95,0xb9,0x64,0xe0,0x5e,0x23,0x6a,0x31};
+ int index=floor_part(g->npc);
+ if(index<0||ctl.api->size<offsetof(EmfApi,spawn_facing)+sizeof ctl.api->spawn_facing||
+    !ctl.api->spawn_facing||!ctl.api->destroy||!ctl.api->ecs_time_ns)return;
+ FloorMark*m=&floor_marks[index];if(m->retiring)return;
+ if(!owned_floor_mark(w,m)){
+  int64_t stamp=ctl.api->ecs_time_ns(w);if(stamp<=0)return;
+  EmfComponentInit init={1480156067u,sizeof stamp,&stamp};
+  uint32_t id=ctl.api->spawn_facing(w,guid,point->x,point->y,point->z,yaw,&init,1);
+  if(!id)return;
+  *m=(FloorMark){.entity=id,.stamp=stamp};
+ }
+ if(ctl.party.band_only){
+  if(!sof_native_stage_seat(g->npc,g->actor,m->entity,(uint64_t)m->stamp,gathering_range()))return;
+ }else if(!sof_native_seat_tagged(g->npc,m->entity,(uint64_t)m->stamp,gathering_range()))return;
+ g->chair=m->entity;g->origin=(uint64_t)m->stamp;g->recruited=true;
+ FestivalTrip*trip=travel_find(g);if(trip)trip->away=true;
+ sof_native_mark_gathering(g->npc,g->chair,g->origin,g->hours_changed);
+ if(ctl.api->log)ctl.api->log("resident_controls","Floor invitation npc=%u mark=%u",g->npc,m->entity);
+}
+static bool party_actor_free(EmfWorld*w,PartyGuest*g){
+ const uint8_t*t=read_component(w,SOF_NPC_TEMPLATE_HASH,g->actor,SOF_NPC_TEMPLATE_SIZE,true);uint32_t npc=0;
+ if(t)memcpy(&npc,t,4);if(npc!=g->npc)return false;
+ SofAssignmentView rows[SOF_MAX_ASSIGNMENTS];size_t n=sof_native_assignments(rows,SOF_MAX_ASSIGNMENTS);
+ return !assignment(rows,n>SOF_MAX_ASSIGNMENTS?SOF_MAX_ASSIGNMENTS:n,npc);
+}
+/* o.target is the social group, not the furniture entity. A Reset while
+ * approaching the assigned bed moves the actor but preserves its task. Let
+ * travel_ready request FinishTask and wait for the native worker to finish. */
+static bool stage_waiting_for_bed(EmfWorld*w,const PartyGuest*g,PartyObservation o){
+ if(!ctl.party.festival_act||!ctl.api->teleport||o.decision!=5||
+    (o.state!=6&&o.state!=8&&o.state!=13)||!travel_find(g))return false;
+ const uint8_t*c=read_component(w,SOF_NPC_COMMON_HASH,g->actor,SOF_NPC_COMMON_SIZE,false);
+ return !c||(sof_reaction_id(c+72)&&sof_reaction_id(c+64)==sof_reaction_id(c+72));
+}
+static bool stage_approach(PartyObservation o){
+ /* A native approach to furniture can be superseded by a chair invitation.
+  * A current or approaching conversation always keeps its own turn. */
+ return o.state==6&&!o.target&&o.phase<=1&&(o.decision==2||o.decision==5);
+}
+static void party_route(EmfWorld*w,uint32_t id,const EmfPathResult*result,const EmfPathPoint*points,void*user){
+ VillageParty*p=&ctl.party;
+ if(!w||!p->directed||!controls(sof_native_status()))return;
+ for(size_t i=0;i<p->count;i++){
+  PartyGuest*g=&p->guests[i];if(g->npc!=(uint32_t)(uintptr_t)user||g->path!=id)continue;
+  g->path=0;
+  if(!result||result->status!=EMF_PATH_FOUND||!result->reaches||!result->count||!points||!party_actor_free(w,g))return;
+  PartyObservation o=observe_party_actor(w,g->actor);
+  if(ctl.api->villager_moving(w,g->actor)||(p->festival_act&&o.target))return;
+  const EmfPathPoint*last=&points[result->count-1];
+  if(fabs(last->y-p->center.y)>1.6)return;
+
+  SofPoint spot;float yaw=0;bool to_stage=musician_spot(w,g->npc,&spot,&yaw);
+  if(to_stage&&stage_waiting_for_bed(w,g,o))return;
+  bool redirected=to_stage&&p->band_only&&stage_approach(o)&&(o.decision!=5||ctl.ignore_bedtimes);
+  if(!can_route_guest(o,to_stage)&&!redirected&&!(to_stage&&o.state==8&&ctl.ignore_bedtimes&&(g->hours_changed||p->festival_act)))return;
+  if(to_stage&&hypot(last->x-spot.x,last->z-spot.z)>.85)return;
+  if(to_stage){seat_floor_performer(w,g,last,yaw);return;}
+  EmfMoveOrder order={.size=sizeof order,.enemy=g->actor,.count=1,.points=last,.arrive=1.15f,.seconds=13,.stuck_seconds=4};
+  g->move=ctl.api->villager_move(w,&order,NULL,NULL);
+  return;
+ }
+}
+static void party_walk(EmfWorld*w,PartyGuest*g,const SofResidentView*r,uint64_t now){
+ VillageParty*p=&ctl.party;
+ if(ctl.api->version<48||!ctl.api->path_find||!ctl.api->villager_move||!ctl.api->villager_moving||g->path||ctl.api->villager_moving(w,g->actor))return;
+ if(now>=p->edge_until){
+  double angle=party_random()%360*(3.141592653589793/180.0);
+  p->edge=(SofPoint){p->center.x+5.5*cos(angle),p->center.y,p->center.z+5.5*sin(angle)};
+  p->edge_until=now+25000;
+ }
+ SofPoint goal=p->edge;
+ /* Keep enough room around the listener for native attention to pass back to other guests. */
+ const uint8_t*t=read_component(w,SOF_CURRENT_TRANSFORM_HASH,ctl.api->local_player(),SOF_CURRENT_TRANSFORM_SIZE,false);
+ if(!t)return;int64_t xyz[3];memcpy(xyz,t,sizeof xyz);SofPoint player=fixed_position(xyz);
+ if(sof_distance_squared(goal,player)<16){p->edge_until=0;return;}
+ if(sof_distance_squared(goal,(SofPoint){r->x,r->y,r->z})<2.25)return;
+ EmfPathQuery q={.size=sizeof q,.owner=g->actor,.as_entity=g->actor,
+  .from={(float)r->x,(float)r->y,(float)r->z},.to={(float)goal.x,(float)goal.y,(float)goal.z},.max_nodes=700};
+ g->path=ctl.api->path_find(w,&q,party_route,(void*)(uintptr_t)g->npc);
+}
+static void invite_social(EmfWorld*w,PartyGuest*g,uint64_t now){
+ uint8_t*b=read_component(w,SOF_NPC_DYNAMIC_HASH,g->actor,SOF_NPC_DYNAMIC_SIZE,false);
+ if(!b||!ctl.api->ecs_time_ns)return;
+ int64_t clock=ctl.api->ecs_time_ns(w),next;memcpy(&next,b+32,8);
+ if(clock<=1)return;
+ /* A temporary chance to find company. The game owns readiness, partner, dialogue and finish. */
+ if(next>clock&&next-clock<=600000000000LL&&!g->early_check){
+  g->prior_check=next;g->early_check=clock-1;memcpy(b+32,&g->early_check,8);
+ }
+ g->social_until=now+24000+party_random()%15000;g->due=g->social_until;
+}
+static bool party_offer_chair(EmfWorld*w,PartyGuest*g){
+ VillageParty*p=&ctl.party;ChairScan scan;
+ if(ctl.recall.active||!chairs_near_player(w,&scan,gathering_range()))return false;
+ SofSavedAssignment chosen={0};unsigned choices=0;
+ if(p->musician_chair && g->npc==lead_musician() && musician_marker(w,p->musician_chair)){
+  for(size_t i=0;i<scan.count;i++){
+   SofTargetCandidate*chair=&scan.rows[i];
+   if(chair->entity!=p->musician_chair||!in_banquet_area(chair,p->center)||chair->owner)continue;
+   SofScene stage={.id="party.here",.name="Musician's Chair",.assignment_count=1};
+   stage.assignments[0]=(SofSavedAssignment){g->npc,chair->saved};
+   return recall_scene(w,&stage,0,0);
+  }
+ }
+ bool performer=band_seat(g->npc);SofPoint anchor=p->center;double nearest=HUGE_VAL;
+ if(performer)for(size_t i=0;i<p->count;i++)if(p->guests[i].npc==lead_musician())
+  for(size_t j=0;j<scan.count;j++)if(scan.rows[j].entity==p->guests[i].chair){
+   const double*pos=scan.rows[j].saved.position;anchor=(SofPoint){pos[0],pos[1],pos[2]};break;
+  }
+ for(size_t j=0;j<p->venue.assignment_count;j++){
+  const SofSavedTarget*target=&p->venue.assignments[j].target;uint32_t entity;
+  if(sof_target_locate(target,scan.rows,scan.count,&entity)!=SOF_TARGET_OK)continue;
+  bool reserved=entity==p->musician_chair && g->npc!=lead_musician() && musician_marker(w,entity);
+  for(size_t k=0;k<p->count;k++)if(p->guests[k].recruited&&p->guests[k].chair==entity){reserved=true;break;}
+  if(reserved)continue;
+  for(size_t k=0;k<scan.count;k++)if(scan.rows[k].entity==entity&&scan.rows[k].available&&!scan.rows[k].owner){
+   choices++;
+   if(performer){
+    const double*pos=target->position;
+    double distance=sof_distance_squared(anchor,(SofPoint){pos[0],pos[1],pos[2]});
+    if(distance<nearest){chosen=(SofSavedAssignment){g->npc,*target};nearest=distance;}
+   }else if(party_random()%choices==0)chosen=(SofSavedAssignment){g->npc,*target};
+   break;
+  }
+ }
+ if(!choices)return false;
+ SofScene offer={.id="party.here",.name="Party chair",.assignment_count=1};
+ offer.assignments[0]=chosen;
+ return recall_scene(w,&offer,0,0);
+}
+static void direct_party(EmfWorld*w,SofNativeStatus status,uint64_t now,const SofAssignmentView*live,size_t count){
+ VillageParty*p=&ctl.party;SofResidentView roster[SOF_UI_MAX_RESIDENTS];PartyObservation obs[SOF_SCENE_ASSIGNMENTS]={0};
+ size_t n=sof_native_residents(roster,SOF_UI_MAX_RESIDENTS);if(n>SOF_UI_MAX_RESIDENTS)n=SOF_UI_MAX_RESIDENTS;
+ unsigned present=0,held=0,arriving=0,talking=0,free_on_foot=0,invited=0;
+
+ for(size_t i=0;i<p->count;i++){
+  PartyGuest*g=&p->guests[i];const SofResidentView*r=resident(roster,n,g->npc);
+  g->at_music_spot=false;
+  if(r&&r->entity==g->actor)party_sleep_hours(w,g,status.day_hour,ctl.ignore_bedtimes);
+  if(g->social_until&&now>=g->social_until){return_social_clock(w,g);g->social_until=0;}
+  if(g->social_until)invited++;
+  if(!r||r->entity!=g->actor)continue;
+  const SofAssignmentView*a=assignment(live,count,g->npc);
+  int part=floor_part(g->npc);
+  if(part>=0&&g->recruited&&a&&a->origin_tag==g->origin&&a->entity==g->actor&&a->chair==g->chair&&
+     a->status==SOF_STATUS_HOLDING&&floor_marks[part].entity==g->chair&&owned_floor_mark(w,&floor_marks[part])){
+   g->at_music_spot=sof_native_observe_seated_in_chair(g->npc,g->chair);
+  }
+  if(!g->at_music_spot&&!g->hours_changed&&!(p->band_only&&ctl.ignore_bedtimes)&&sof_sleep_window(status.day_hour,r->sleep_hour,r->wake_hour))continue;
+  obs[i]=observe_party_actor(w,r->entity);if(!obs[i].state)continue;
+  if(p->band_only&&(!a||(g->recruited&&a->origin_tag==g->origin&&a->status==SOF_STATUS_SUMMONED))){
+   FestivalTrip*trip=travel_find(g);
+   if(trip)travel_ready(w,trip,r,now,ctl.ignore_bedtimes,true);
+  }
+  present++;
+  if(a&&a->status!=SOF_STATUS_RELEASE_PENDING){if(a->status==SOF_STATUS_HOLDING)held++;else arriving++;}
+  else if(obs[i].state==9)held++;
+  else if(party_available(obs[i]))free_on_foot++;
+ }
+ for(size_t i=0;i<p->count;i++){
+  PartyGuest*g=&p->guests[i];uint32_t partner=party_partner(w,i,obs);
+  if(partner){
+   talking++;
+   if(g->last_phase!=obs[i].phase&&ctl.api->log)ctl.api->log("resident_controls","Party dialogue npc=%u partner=%u phase=%u",g->npc,partner,(unsigned)obs[i].phase);
+   g->last_phase=obs[i].phase;
+  }else g->last_phase=0;
+  if(g->partner!=partner|| (partner&&g->social!=obs[i].target)){
+   if(ctl.api->log)ctl.api->log("resident_controls","Party social npc=%u previous=%u partner=%u encounter=%u phase=%u",g->npc,g->partner,partner,obs[i].target,(unsigned)obs[i].phase);
+   g->partner=partner;g->social=obs[i].target;
+   g->due=now+10000+party_random()%8000;
+  }
+ }
+ if(now>=p->next_change&&!ctl.recall.active){
+  /* Only one director decision per beat. Native conversations can start/end at any time. */
+  size_t first=party_random()%p->count;
+  for(size_t k=0;k<p->count;k++){
+   size_t i=(first+k)%p->count;PartyGuest*g=&p->guests[i];
+   const SofResidentView*r=resident(roster,n,g->npc);PartyObservation o=obs[i];
+   if(p->band_only&&r&&r->entity==g->actor&&floor_part(g->npc)>=0&&stage_waiting_for_bed(w,g,o))continue;
+   if(p->band_only&&r&&r->entity==g->actor&&floor_part(g->npc)>=0&&!assignment(live,count,g->npc)&&!g->path&&
+      now>=g->due&&stage_approach(o)&&(o.decision!=5||ctl.ignore_bedtimes)&&ctl.api->version>=48&&
+      ctl.api->villager_moving&&!ctl.api->villager_moving(w,g->actor)&&ctl.api->path_find){
+    SofPoint spot;
+    if(musician_spot(w,g->npc,&spot,NULL)){
+     EmfPathQuery q={.size=sizeof q,.owner=g->actor,.as_entity=g->actor,
+      .from={(float)p->center.x,(float)p->center.y,(float)p->center.z},
+      .to={(float)spot.x,(float)spot.y,(float)spot.z},.max_nodes=700};
+     g->path=ctl.api->path_find(w,&q,party_route,(void*)(uintptr_t)g->npc);
+     g->due=now+2000;continue;
+    }
+   }
+   if(o.state==8&&ctl.ignore_bedtimes&&(g->hours_changed||p->festival_act)&&now>=g->due&&!assignment(live,count,g->npc)){
+    /* A resident already lying in bed can keep its old native sleep task after
+     * the effective schedule changes. Use the normal home-preserving staff invitation. */
+    g->due=now+10000;
+    SofPoint spot;
+    if(!g->path&&r&&musician_spot(w,g->npc,&spot,NULL)&&ctl.api->version>=48&&ctl.api->path_find){
+     EmfPathQuery q={.size=sizeof q,.owner=g->actor,.as_entity=g->actor,
+      .from={(float)p->center.x,(float)p->center.y,(float)p->center.z},.to={(float)spot.x,(float)spot.y,(float)spot.z},.max_nodes=700};
+     g->path=ctl.api->path_find(w,&q,party_route,(void*)(uintptr_t)g->npc);
+     continue;
+    }
+    if(party_offer_chair(w,g)){p->next_change=now+750;break;}
+   }
+   if(r&&o.state==9&&p->musician_chair&&floor_part(g->npc)>=0&&!g->at_music_spot&&now>=g->due){
+    const SofAssignmentView*seat=assignment(live,count,g->npc);
+    if(!seat)sof_native_release_current_seat(g->npc);
+    else if(g->recruited&&!is_floor_mark(seat->chair)&&seat->origin_tag==g->origin)sof_native_release(g->npc);
+    g->due=now+3000;continue;
+   }
+   if(!o.state||!r||now<g->due||g->partner||o.state==11||o.decision==4||o.target||g->path)continue;
+   const SofAssignmentView*a=assignment(live,count,g->npc);
+   if(g->move&&ctl.api->villager_moving&&ctl.api->villager_moving(w,g->actor)!=g->move)g->move=0;
+   if(a&&(!g->recruited||a->origin_tag!=g->origin||a->chair!=g->chair))continue;
+   if(a){
+    if(a->status!=SOF_STATUS_HOLDING||band_seat(g->npc)||2*held<present)continue;
+    sof_native_release(g->npc);g->due=now+18000+party_random()%26000;
+    if(ctl.api->log)ctl.api->log("resident_controls","Party leaves chair npc=%u chair=%u",g->npc,g->chair);
+   }else{
+    g->recruited=false;
+    if(ctl.api->version>=46&&ctl.api->villager_moving&&ctl.api->villager_moving(w,g->actor))continue;
+    SofPoint spot;
+    if(musician_spot(w,g->npc,&spot,NULL)){
+     if(!g->at_music_spot&&can_route_guest(o,true)&&ctl.api->version>=48&&ctl.api->path_find&&ctl.api->villager_move&&ctl.api->villager_moving){
+      EmfPathQuery q={.size=sizeof q,.owner=g->actor,.as_entity=g->actor,
+       .from={(float)r->x,(float)r->y,(float)r->z},.to={(float)spot.x,(float)spot.y,(float)spot.z},.max_nodes=700};
+      /* Prove only the short on-deck route. Getting here is a tagged native
+       * summon, so neither a zero walk radius nor a missing stairway matters. */
+      if(p->band_only){
+       q.from[0]=(float)p->center.x;q.from[1]=(float)p->center.y;q.from[2]=(float)p->center.z;
+      }
+      g->path=ctl.api->path_find(w,&q,party_route,(void*)(uintptr_t)g->npc);
+     }
+     g->due=now+3000;continue;
+    }
+    if(!band_seat(g->npc)&&party_available(o)&&party_on_floor(r,p->center,9)&&invited<(present+3)/4&&present>=2){
+     invite_social(w,g,now);p->next_change=now+500;break;
+    }
+    bool want_seat=(band_seat(g->npc)||((held+arriving)*100<present*(51+party_random()%22)&&
+       (present<3||free_on_foot>2||o.state==9)));
+    if(want_seat&&(party_available(o)||o.state==9)&&party_offer_chair(w,g)){
+     g->due=now+21000+party_random()%26000;
+    }else{
+     if(party_available(o)||o.state==13)party_walk(w,g,r,now);
+     else if(o.state==9&&sof_distance_squared((SofPoint){r->x,r->y,r->z},p->center)<=64&&held*100>present*68)
+      sof_native_release_current_seat(g->npc);
+     g->due=now+8000+party_random()%16000;
+    }
+   }
+   p->next_change=now+650+party_random()%650;break;
+  }
+ }
+ if(p->audience.active){
+  const FestivalAudience*a=&p->audience;
+  snprintf(p->status,sizeof p->status,"Band %u/%zu ready. Audience %u/%zu here, %u seated, %u socializing. Song cheers %u.",
+           held,p->count,a->present,a->count,a->held,a->talking,a->cheers);
+ }else snprintf(p->status,sizeof p->status,"%u seated, %u arriving, %u in native conversation, %u free on foot.",held,arriving,talking,free_on_foot);
+ if(now>=p->report_after){if(ctl.api->log)ctl.api->log("resident_controls","Party: %s",p->status);p->report_after=now+5000;}
+}
+static uint64_t barrel_interval(unsigned intensity){
+ static const unsigned period[]={0,20000,10000,4000,30000};
+ return intensity<BARREL_DESPAWN?period[intensity]:0;
+}
+static void choose_barrel_intensity(EmfWorld*w,int choice,void*user){
+ VillageParty*p=&ctl.party;
+ if(!p->directed||!controls(sof_native_status())||p->barrel!=(uint32_t)(uintptr_t)user||!own_barrel(w,p->barrel))return;
+ if(choice==BARREL_DESPAWN){remove_barrel(w);return;}
+ if(choice==BARREL_GRAND){
+  if(p->intensity==BARREL_GRAND)return;
+  p->intensity=BARREL_GRAND;p->show_start=GetTickCount64();p->show_effect_count=0;
+  memset(p->show_next,0,sizeof p->show_next);
+  feedback("Grand Celebration started.");return;
+ }
+ if(choice<0||choice>BARREL_CONFETTI)return;
+ p->intensity=(unsigned)choice;p->next_cue=GetTickCount64()+(choice==BARREL_CONFETTI?barrel_interval(p->intensity):1500);
+ if(ctl.api->log)ctl.api->log("resident_controls","Party barrel intensity=%d",choice);
+}
+static void open_barrel_wheel(EmfWorld*w,uint32_t player,uint32_t entity,void*user){
+ (void)user;
+ if(!ctl.party.directed||!controls(sof_native_status())||entity!=ctl.party.barrel||player!=ctl.api->local_player()||!own_barrel(w,entity)||!ctl.api->wheel_open)return;
+ static const char*const items[]={"Off","Occasional rockets (20 seconds)","Lively rockets (10 seconds)","Finale (4 seconds)","Confetti only (30 seconds)","Despawn barrel","Grand Celebration (70 seconds)"};
+ EmfWheel wheel={.size=sizeof wheel,.title="Celebration barrel",.items=items,.count=sizeof items/sizeof items[0],.world_kind=EMF_WORLD_SERVER,.cb=choose_barrel_intensity,.user=(void*)(uintptr_t)entity};
+ ctl.api->wheel_open(&wheel);
+}
+static void barrel_site_result(EmfWorld*w,uint32_t id,const EmfPathResult*result,const EmfPathPoint*points,void*user){
+ (void)user;VillageParty*p=&ctl.party;
+ if(!w||!p->directed||p->site_query!=id)return;
+ p->site_query=0;
+ if(!result||result->status!=EMF_PATH_FOUND||!result->reaches||!result->count||!points)return;
+ const EmfPathPoint*last=&points[result->count-1];
+ if(fabs(last->y-p->center.y)>1.8)return;
+ p->station=(SofPoint){last->x,last->y,last->z};p->site_ready=true;
+}
+static void find_barrel_site(EmfWorld*w,uint64_t now){
+ VillageParty*p=&ctl.party;
+ if(p->site_query||now<p->next_site_check||!ctl.api->path_find)return;
+ /* Test a short approach at the destination. The player may be standing on a table.
+  * Try open spaces around the same venue if the first spot is under furniture. */
+ unsigned attempt=p->site_attempt++;
+ double dx=p->station.x-p->center.x,dz=p->station.z-p->center.z;
+ double radius=hypot(dx,dz);if(radius<3)radius=3;
+ double a=atan2(dz,dx)+attempt*2.399963229728653;
+ float x=(float)(p->center.x+radius*cos(a)),z=(float)(p->center.z+radius*sin(a)),y=(float)p->center.y;
+ float top[]={x,y+.45f,z},bottom[]={x,y-2.0f,z};
+ EmfBlockInfo floor={.size=sizeof floor};
+ if(ctl.api->find_wall&&ctl.api->find_wall(w,top,bottom,&floor))y=floor.y+.25f;
+ EmfPathQuery q={.size=sizeof q,.owner=ctl.api->local_player(),.width=.7f,.height=2,.max_nodes=800,
+  .from={x+.85f,y,z},.to={x,y,z}};
+ p->next_site_check=now+(attempt%12==11?5000:250);
+ p->site_query=ctl.api->path_find(w,&q,barrel_site_result,NULL);
+}
+static bool festival_floor(EmfWorld*w,double x,double z,double stage_y,double*y){
+ if(!ctl.api->find_wall||!ctl.api->block_at)return false;
+ float top[]={(float)x,(float)(stage_y+.6),(float)z},bottom[]={(float)x,(float)(stage_y-1.5),(float)z};
+ EmfBlockInfo floor={.size=sizeof floor},above={.size=sizeof above};
+ if(!ctl.api->find_wall(w,top,bottom,&floor)||(floor.kind!=EMF_BLOCK_BUILDING&&floor.kind!=EMF_BLOCK_TERRAIN))return false;
+ *y=floor.y+.25;
+ return isfinite(*y)&&ctl.api->block_at(w,(float)x,(float)(*y+.15),(float)z,&above)&&above.kind==EMF_BLOCK_EMPTY;
+}
+static void grand_show_tick(EmfWorld*w,VillageParty*p,SofPoint origin,uint64_t elapsed){
+ for(size_t row=0;row<sizeof grand_celebration/sizeof grand_celebration[0];row++){
+  const ShowCue*c=&grand_celebration[row];
+  while(p->show_next[row]<c->count){
+   unsigned i=p->show_next[row],due=c->at+i*c->step;
+   if(elapsed<due)break;
+   p->show_next[row]++;
+   if(elapsed-due>550)continue; /* A paused or stalled client skips expired cues. */
+   unsigned effect=c->effect;
+   if(effect==FIVE_BURSTS)effect=BURST_BLUE+i%5;
+   else if(effect==THREE_ROCKETS)effect=ROCKET_BLUE+i%3;
+   else if(effect==THREE_CONFETTI)effect=CONFETTI_BLUE+i%3;
+   else if(effect==TWO_FOUNTAINS)effect=FOUNTAIN_RED+i%2;
+   double angle=c->angle+c->turn*i,radius=c->radius;
+   if(c->pattern==FAN){angle=(c->angle+c->turn*(i/2))*(i%2?1:-1);radius+=.65*(i/2);}
+   if(c->pattern==CROSS){angle+=i%2?90:0;radius*=1.-2.*(i/2)/((c->count-1)/2);}
+   angle*=3.141592653589793/180.;
+   radius+=c->jitter*((int)(party_random()%201)-100)/100.;
+   double x=origin.x+radius*cos(angle),y=origin.y+1.05+c->height+c->rise*(i%5),z=origin.z+radius*sin(angle);
+   if(p->festival_act&&effect<BURST_BLUE&&!festival_floor(w,x,z,origin.y,&y))continue;
+   uint32_t entity=0;
+   if(effect<=ROCKET_PURPLE&&ctl.api->spawn_ex&&(c->pattern==FAN||c->pattern==CROSS)){
+    double horizontal=c->pattern==CROSS?-2*radius:radius;
+    float velocity[]={(float)(horizontal*cos(angle)),12.f,(float)(horizontal*sin(angle))};
+    EmfComponentInit motion={.hash=4214432000u,.size=sizeof velocity,.data=velocity};
+    entity=ctl.api->spawn_ex(w,show_rockets[effect],x,y,z,&motion,1);
+   }
+   if(!entity)entity=ctl.api->spawn(w,show_effects[effect],x,y,z);
+   if(entity)p->show_effect_count++;
+  }
+ }
+ if(elapsed>=70000){
+  if(ctl.api->log)ctl.api->log("resident_controls","Grand Celebration finished barrel=%u effects=%u",p->barrel,p->show_effect_count);
+  remove_barrel(w);p->intensity=BARREL_OFF;
+ }
+}
+static void barrel_tick(EmfWorld*w,uint64_t now){
+ VillageParty*p=&ctl.party;
+ if(!p->placed){
+  if(!p->site_ready){find_barrel_site(w,now);return;}
+  p->placed=true;
+  uint8_t tag=0;EmfComponentInit transient={.hash=1105623274u,.size=1,.data=&tag};
+  if(ctl.api->spawn_ex)p->barrel=ctl.api->spawn_ex(w,red_barrel,p->station.x,p->station.y,p->station.z,&transient,1);
+  if(ctl.api->log)ctl.api->log("resident_controls","Party red barrel id=%u",p->barrel);
+  return;
+ }
+ if(!p->barrel||!own_barrel(w,p->barrel))return;
+ if(!p->offered&&ctl.api->offer){
+  EmfOffer offer={.size=sizeof offer,.verb=EMF_VERB_INSPECT,.range_m=4};
+  p->offered=ctl.api->offer(w,p->barrel,&offer,open_barrel_wheel,NULL);
+ }
+ if(!p->intensity||(p->intensity!=BARREL_GRAND&&now<p->next_cue))return;
+ const uint8_t*t=read_component(w,SOF_CURRENT_TRANSFORM_HASH,p->barrel,SOF_CURRENT_TRANSFORM_SIZE,false);
+ if(!t||!ctl.api->spawn)return;
+ int64_t xyz[3];memcpy(xyz,t,sizeof xyz);SofPoint pos=fixed_position(xyz);
+ if(p->intensity==BARREL_GRAND){if(now>=p->show_start)grand_show_tick(w,p,pos,now-p->show_start);return;}
+ p->next_cue=now+barrel_interval(p->intensity);
+ if(p->intensity!=BARREL_CONFETTI){
+  uint32_t entity=ctl.api->spawn(w,party_props[party_random()%2],pos.x,pos.y+1.05,pos.z);
+  if(entity)p->spawned++;
+  if(ctl.api->log)ctl.api->log("resident_controls","Party barrel=%u firework=%u total=%u",p->barrel,entity,p->spawned);
+  if(!entity||p->spawned%2==0)return;
+ }
+ unsigned color=2+(p->confetti_count%2);
+ uint32_t confetti=ctl.api->spawn(w,party_props[color],pos.x,pos.y+1.05,pos.z);
+ if(confetti)p->confetti_count++;
+ if(ctl.api->log)ctl.api->log("resident_controls","Party barrel=%u %s confetti=%u",p->barrel,color==2?"blue":"red",confetti);
+}
+#include "festival_audience.h"
+static void party_tick(EmfWorld*w,SofNativeStatus s,uint64_t now){
+ VillageParty*p=&ctl.party;
+ if(!p->active||now<p->after)return;
+ p->after=now+250;
+ if(!controls(s)||(p->audience.tail?now>=p->audience.tail:
+       (p->band_only&&p->attempted_music&&(!p->owns_music||!ctl.music.active)))){end_party(w);return;}
+ SofAssignmentView live[SOF_MAX_ASSIGNMENTS];
+ size_t count=sof_native_assignments(live,SOF_MAX_ASSIGNMENTS),seated=0,coming=0;
+ if(count>SOF_MAX_ASSIGNMENTS)count=SOF_MAX_ASSIGNMENTS;
+ if(p->audience.active&&!audience_tick(w,s,now,live,count)){end_party(w);return;}
+ if(p->audience.tail){
+  snprintf(p->status,sizeof p->status,"Final applause. Song cheers %u of %zu.",p->audience.cheers,ctl.songs.count);
+  return;
+ }
+ bool bard=false;
+ const SofAssignmentView*lead=assignment(live,count,lead_musician());
+ if(p->band_only&&!lead&&!ctl.recall.active&&!p->attempted_music){
+  if(now>=p->festival_ready_deadline+25000){
+   end_party(w);feedback("Valory couldn't settle. Clear the chair, put away the staff and try again.");return;
+  }
+  if(now>=p->festival_retry){
+   p->festival_retry=now+3500;
+   recall_scene(w,&p->venue,0,0);
+  }
+ }
+ if(p->directed&&p->musician_chair&&lead&&lead->chair==p->musician_chair&&lead->status==SOF_STATUS_HOLDING)
+  for(size_t i=0;i<p->count;i++)if(p->guests[i].npc==lead->npc_id&&p->guests[i].actor==lead->entity)bard=true;
+ for(size_t i=0;i<p->count;i++){
+  const PartyGuest*g=&p->guests[i];
+  const SofAssignmentView*a=assignment(live,count,g->npc);
+  if(!a||a->chair!=g->chair||a->origin_tag!=g->origin||a->status==SOF_STATUS_RELEASE_PENDING)continue;
+  if(a->status!=SOF_STATUS_HOLDING){coming++;continue;}
+  seated++;if(g->npc==lead_musician())bard=true;
+ }
+ if(p->directed){if(!p->band_only)barrel_tick(w,now);direct_party(w,s,now,live,count);}
+ if(!p->directed&&!seated&&!coming&&!ctl.recall.active){end_party(w);return;}
+ /* Give backing players 20 seconds. The lights need BOTH conductors.
+  * Keep gathering without consuming the score while a late guest wakes. */
+ if(p->festival_act&&!p->attempted_music&&ctl.api->teleport&&ctl.travel.conducting!=3){
+  const char*who=ctl.travel.conducting==1?"Mei-Yin":ctl.travel.conducting==2?"Chester":"Chester and Mei-Yin";
+  if(now>=p->festival_ready_deadline+120000){
+   end_party(w);feedback("Festival stopped. Summon %s near the chair and try again.",who);return;
+  }
+  snprintf(p->status,sizeof p->status,"Waiting for %s before song one. Keep the stage clear.",who);
+  if(now>=p->festival_ready_deadline&&now>=p->conductor_notice){
+   feedback("%s",p->status);p->conductor_notice=now+15000;
+  }
+  return;
+ }
+ if(bard&&!p->attempted_music&&(!p->festival_act||seated==p->count||now>=p->festival_ready_deadline)){
+  p->attempted_music=true;
+  if(!ctl.music.active){music_start(w,s,now,p->song);p->owns_music=ctl.music.active;}
+  else if(p->directed&&lead&&lead->entity==ctl.music.entity&&lead->chair==ctl.music.chair)p->owns_music=true;
+ }
+ if(p->festival_act&&p->owns_music&&ctl.music.active){
+  unsigned duration=ctl.music.song->duration_ms;
+  if(!p->festival_cued){
+   if(!festival_message(p->festival_act,duration,0)){
+    end_party(w);feedback("Festival stopped. Check that Living Village - Festival Lights is enabled in EMF.");return;
+   }
+   p->festival_cued=true;
+   if(ctl.api->log)ctl.api->log("resident_controls","Festival act %u song=%s duration=%u",p->festival_act,ctl.music.song->id,duration);
+  }
+ }
+ if(!p->directed&&seated&&p->cues<4&&now>=p->next_cue){
+  double angle=party_random()%360*(3.141592653589793/180.0);
+  double radius=1.5+(party_random()%150)/100.0;
+  unsigned type=(p->cues%2)*2+party_random()%2;
+  uint32_t entity=ctl.api->spawn?ctl.api->spawn(w,party_props[type],p->center.x+cos(angle)*radius,p->center.y+.15,p->center.z+sin(angle)*radius):0;
+  if(entity)p->spawned++;
+  if(ctl.api->log)ctl.api->log("resident_controls","Party %s placement %u",type<2?"firework":"confetti",entity);
+  p->cues++;p->next_cue=now+2000;
+ }
+ if(!p->directed)snprintf(p->status,sizeof p->status,"%zu seated, %zu arriving. %u of 4 celebration items placed.%s",
+          seated,coming,p->spawned,ctl.music.active?" Valory is playing.":"");
 }
 static bool same_auto_plan(const SofScene*a,const SofScene*b){
  if(a->assignment_count!=b->assignment_count)return false;
@@ -1056,7 +2188,7 @@ static void auto_seat_tick(EmfWorld*w,SofNativeStatus s,bool menu){
  if(!confirm&&now<ctl.auto_preview_after)return;
  ctl.auto_preview_after=now+500;
  SofScene candidate;size_t chairs=0;
- if(!plan_auto_seats(w,center,&ctl.auto_scene,&candidate,&chairs)){
+ if(!plan_auto_seats(w,center,&ctl.auto_scene,&candidate,&chairs,false)){
   ctl.auto_preview_ready=false;
   auto_seat_hint("Could not check chairs in range. Move closer or lower Recall distance. F8 cancels.");return;
  }
@@ -1163,9 +2295,19 @@ static void music_command(EmfWorld*w,int argc,const char*const*argv,void*user){
  SofUiRequest q={.action=(SofUiAction)(uintptr_t)user,.key=argc==2?argv[1]:""};
  ctl.api->command_reply(dispatch(w,&q,NULL)?"Music command queued.":"Music command unavailable.");
 }
+static void festival_command(EmfWorld*w,int argc,const char*const*argv,void*user){
+ (void)user;
+ if(argc!=2||(strcmp(argv[1],"start")&&strcmp(argv[1],"stop"))){ctl.api->command_reply("Use sof.festival start or stop");return;}
+ bool start=!strcmp(argv[1],"start");
+ if(!start&&!ctl.party.audience.active){ctl.api->command_reply("No Festival running");return;}
+ uint32_t chair=start?find_musician_chair(w):0;
+ if(start&&!chair){ctl.api->command_reply("No Musician's Chair within six metres");return;}
+ SofUiRequest q={.action=start?SOF_UI_FESTIVAL_SHOW:SOF_UI_PARTY_END,.chair_entity=chair};
+ ctl.api->command_reply(dispatch(w,&q,NULL)?"Festival request queued":"Festival request unavailable");
+}
 static void music_status_command(EmfWorld*w,int argc,const char*const*argv,void*user){
  (void)w;(void)argc;(void)argv;(void)user;uint64_t now=GetTickCount64();
- ctl.api->command_reply("Music %s; song=%s; remaining=%llu ms; distance=%.2f m; gain=%.3f; performer=%u chair=%u",ctl.music.active?"playing":"stopped",ctl.music.song?ctl.music.song->id:"none",(unsigned long long)(ctl.music.active&&ctl.music.deadline>now?ctl.music.deadline-now:0),ctl.music.active?ctl.music.distance:NAN,(double)ctl.music.gain,ctl.music.active?SOF_VALORY_ID:0,ctl.music.chair);
+ ctl.api->command_reply("Music %s; song=%s; remaining=%llu ms; distance=%.2f m; gain=%.3f; performer=%u chair=%u",ctl.music.active?"playing":"stopped",ctl.music.song?ctl.music.song->id:"none",(unsigned long long)(ctl.music.active&&ctl.music.deadline>now?ctl.music.deadline-now:0),ctl.music.active?ctl.music.distance:NAN,(double)ctl.music.gain,ctl.music.active?lead_musician():0,ctl.music.chair);
 }
 static void music_list_command(EmfWorld*w,int argc,const char*const*argv,void*user){
  (void)w;(void)argc;(void)argv;(void)user;ctl.api->command_reply("%zu local lute songs; selection does not change seating.",ctl.songs.count);
@@ -1176,10 +2318,12 @@ static void player_closed_menu(void){
  ctl.menu_open_pending=false;ctl.menu_down=true;
 }
 bool sof_native_external_needs_roster(void){
- return sof_ui_is_open()||ctl.pending||ctl.recall.active||ctl.auto_aim||ctl.auto_pending||ctl.routines;
+ return sof_ui_is_open()||ctl.travel.deadline||(ctl.returning.count&&GetTickCount64()>=ctl.returning.next)||
+        ctl.party.directed||ctl.pending||ctl.recall.active||ctl.auto_aim||ctl.auto_pending||ctl.routines;
 }
 void sof_native_external_prepare(void){
- lv_prepare(sof_native_api());
+ const EmfApi*api=sof_native_api();if(api&&api->on_tick)api->on_tick(band_render,NULL);
+ lv_prepare(api);
  talk_prepare();
  HMODULE module=NULL;
  if(GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCSTR)(uintptr_t)sof_native_external_prepare,&module)){
@@ -1204,6 +2348,7 @@ static void initialize(void){
  ctl.api->register_command("sof.music.stop",": stop this module's shared music",music_command,(void*)(uintptr_t)SOF_ACTION_MUSIC_STOP);
  ctl.api->register_command("sof.music.status",": current song, distance and source gain (read-only)",music_status_command,NULL);
  ctl.api->register_command("sof.music.list",": installed local lute tunes (read-only)",music_list_command,NULL);
+ ctl.api->register_command("sof.festival"," start|stop: run the nearby chair's show or end the current Festival",festival_command,NULL);
  ctl.initialized=true;
 }
 static void bind_loaded_world(SofNativeStatus s){
@@ -1228,7 +2373,7 @@ static void bind_loaded_world(SofNativeStatus s){
  else feedback("World profile refused; controls remain paused. %s",error[0]?error:"Profile identity does not match.");
 }
 static void routine_tick(EmfWorld*w,SofNativeStatus s){
- if(ctl.recall.active||!ctl.routines||!controls(s)||!isfinite(s.day_hour))return;
+ if(ctl.party.active||ctl.recall.active||!ctl.routines||!controls(s)||!isfinite(s.day_hour))return;
  SofResidentView r[SOF_UI_MAX_RESIDENTS];size_t n=sof_native_residents(r,SOF_UI_MAX_RESIDENTS);if(n>SOF_UI_MAX_RESIDENTS)n=SOF_UI_MAX_RESIDENTS;
  SofAssignmentView a[SOF_MAX_ASSIGNMENTS];size_t na=sof_native_assignments(a,SOF_MAX_ASSIGNMENTS);if(na>SOF_MAX_ASSIGNMENTS)na=SOF_MAX_ASSIGNMENTS;
  for(size_t i=0;i<n;i++){
@@ -1264,9 +2409,16 @@ static bool menu_pointer_visible(void){
  CURSORINFO cursor={0};cursor.cbSize=sizeof cursor;
  return !GetCursorInfo(&cursor)||(cursor.flags&CURSOR_SHOWING)!=0;
 }
-void sof_native_external_fault(uint32_t code,const char *stage){
- talk_reset();
- lv_reset();
+void sof_native_external_fault(EmfWorld*w,uint32_t code,const char *stage){
+ talk_reset();lv_reset();
+ ctl.travel=ctl.returning=(FestivalTravel){0};sof_native_festival_mark(NULL);
+ stop_festival_score();
+ if(w&&world_bound(sof_native_status()))audience_end(w);
+ if(w)stop_band(w);
+ if(w&&world_bound(sof_native_status()))party_sleep_hours(w,&ctl.solo_guest,0,false);
+ ctl.solo_pending=ctl.solo_playing=0;memset(&ctl.solo_guest,0,sizeof ctl.solo_guest);
+ if(w&&ctl.party.directed&&world_bound(sof_native_status()))for(size_t i=0;i<ctl.party.count;i++)party_sleep_hours(w,&ctl.party.guests[i],0,false);
+ memset(&ctl.party,0,sizeof ctl.party);
  sof_preset_dialog_cancel();
  ctl.bound=false;ctl.routines=false;ctl.content.schedule_enabled=false;ctl.pending=0;
  music_stop();
@@ -1335,8 +2487,13 @@ void sof_native_external_tick(EmfWorld*w){
  if(!ctl.initialized)initialize();if(!ctl.initialized)return;
  SofNativeStatus s=sof_native_status();uint64_t now=GetTickCount64();
  if(s.session!=ctl.session||s.slot!=ctl.slot||s.load_generation!=ctl.load_generation){
-  talk_reset();
-  lv_reset();
+  talk_reset();lv_reset();
+  clear_saved_festival_cue();
+  ctl.travel=ctl.returning=(FestivalTravel){0};sof_native_festival_mark(NULL);
+  reset_band_session();memset(floor_marks,0,sizeof floor_marks);
+  memset(&ctl.party,0,sizeof ctl.party);
+  memset(&ctl.solo_guest,0,sizeof ctl.solo_guest);
+  ctl.offered_chair=ctl.nearby_chair=ctl.solo_pending=ctl.solo_playing=0;ctl.chair_scan_after=0;
   music_stop();
   cancel_recall();sof_ui_close();ctl.ui_epoch++;ctl.ui_after=0;
   memset(&ctl.recall_report,0,sizeof ctl.recall_report);
@@ -1350,10 +2507,37 @@ void sof_native_external_tick(EmfWorld*w){
  poll_rename_prompt(w);
  size_t count=ctl.pending;ctl.pending=0;for(size_t i=0;i<count;i++)if(ctl.intents[i].action==SOF_UI_ACTION_MENU){capture_ui_target(w);sof_ui_toggle(w);}else execute(w,&ctl.intents[i]);
  recall_tick(w,sof_native_status(),now);
+ retire_floor_marks(w);
+ party_tick(w,sof_native_status(),now);
+ travel_return_tick(w,sof_native_status(),now);
  talk_update(w,sof_native_status(),now);
  lv_host_tick(w,sof_native_status(),now);
+ uint32_t players[SOF_BAND_COUNT-1]={0};
+ if(ctl.party.directed&&ctl.party.owns_music&&ctl.music.active){
+  for(size_t j=0;j<ctl.party.count;j++){
+   const PartyGuest*g=&ctl.party.guests[j];int index=floor_part(g->npc);
+   if(index>=0&&g->at_music_spot)players[index]=g->actor;
+  }
+ }
+ for(unsigned i=0;i<SOF_BAND_COUNT-1;i++)tick_performance(w,i,players[i],now);
  if(now>=ctl.routine_after){ctl.routine_after=now+1000;routine_tick(w,sof_native_status());}
+ if(ctl.solo_pending){
+  SofNativeStatus current=sof_native_status();SofAssignmentView held;
+  if(!controls(current)||now>=ctl.solo_deadline||!musician_marker(w,ctl.solo_pending)){
+   ctl.solo_pending=0;feedback("Valory could not take the Musician's Chair.");
+  }else if(music_performer(current,&held)&&held.chair==ctl.solo_pending){
+   uint32_t chair=ctl.solo_pending;ctl.solo_pending=ctl.solo_playing=0;
+   music_start(w,current,now,ctl.solo_song);
+   if(ctl.music.active&&ctl.music.chair==chair)ctl.solo_playing=chair;
+  }
+ }
  music_tick(w,sof_native_status(),now);
+ if(!ctl.music.active)ctl.solo_playing=0;
+ if(ctl.solo_guest.actor){
+  bool active=controls(sof_native_status())&&(ctl.solo_pending||ctl.solo_playing);
+  party_sleep_hours(w,&ctl.solo_guest,s.day_hour,active&&ctl.ignore_bedtimes);
+  if(!active)memset(&ctl.solo_guest,0,sizeof ctl.solo_guest);
+ }
  bool focused=foreground();
  bool menu=focused&&(GetAsyncKeyState(VK_F8)&0x8000)!=0;
  /* Latch the letter itself even while unfocused or editing. A held M must
@@ -1397,9 +2581,32 @@ void sof_native_external_tick(EmfWorld*w){
   SofAssignmentView performer;bool music_ready=music_performer(s,&performer);
   SofUiSong songs[SOF_UI_MAX_SONGS];for(size_t i=0;i<ctl.songs.count;i++)songs[i]=(SofUiSong){ctl.songs.songs[i].id,ctl.songs.songs[i].title,ctl.songs.songs[i].duration_ms};
   const SofMusicSong*default_song=sof_music_song(&ctl.songs,"");
-  SofUiSummary summary={.session=ctl.ui_epoch,.world_label=ctl.world.configured?ctl.world.label:"World setup needed",.status=ctl.status,.capabilities=SOF_UI_CAP_SEAT|SOF_UI_CAP_RELEASE|SOF_UI_CAP_SCENES|SOF_UI_CAP_ARM|SOF_UI_CAP_MUSIC|SOF_UI_CAP_AUTO_SEAT,.controls_enabled=controls(s),.schedules_enabled=ctl.routines,.arm_available=world_bound(s),.armed=s.armed,.residents=rows,.resident_count=shown,.scenes=scenes,.scene_count=ns,.music_artist=sof_native_resident_name(SOF_VALORY_ID),.music_ready=music_ready,.music_playing=ctl.music.active,.repeat_song=ctl.repeat_song,.songs=songs,.song_count=ctl.songs.count,.music_default_id=default_song?default_song->id:"",.music_now_playing=ctl.music.song?ctl.music.song->title:""};
+  SofUiSummary summary={.session=ctl.ui_epoch,.world_label=ctl.world.configured?ctl.world.label:"World setup needed",.status=ctl.status,.capabilities=SOF_UI_CAP_SEAT|SOF_UI_CAP_RELEASE|SOF_UI_CAP_SCENES|SOF_UI_CAP_ARM|SOF_UI_CAP_MUSIC|SOF_UI_CAP_AUTO_SEAT,.controls_enabled=controls(s),.schedules_enabled=ctl.routines,.arm_available=world_bound(s),.armed=s.armed,.residents=rows,.resident_count=shown,.scenes=scenes,.scene_count=ns,.music_artist=sof_native_resident_name(lead_musician()),.music_ready=music_ready,.music_playing=ctl.music.active,.repeat_song=ctl.repeat_song,.songs=songs,.song_count=ctl.songs.count,.music_default_id=default_song?default_song->id:"",.music_now_playing=ctl.music.song?ctl.music.song->title:""};
+  summary.band_only=ctl.party.band_only;
+  summary.festival_show=ctl.party.festival_act!=0||ctl.party.audience.tail!=0;
   summary.ignore_bedtimes=ctl.ignore_bedtimes;
   summary.presets=presets;summary.preset_count=SOF_UI_PRESET_COUNT;
+  summary.capabilities|=SOF_UI_CAP_PARTY;
+  if(world_bound(s)&&s.authorized&&
+     (now>=ctl.chair_scan_after||menu!=ctl.menu_down||alternate_menu)){
+   ctl.chair_scan_after=now+1500;
+   SofTargetView hover;
+   if(sof_native_hovered_chair(&hover)&&near_musician_chair(w,hover.entity))ctl.nearby_chair=hover.entity;
+   else ctl.nearby_chair=find_musician_chair(w);
+  }
+  if(ctl.offered_chair!=ctl.nearby_chair){
+   if(ctl.offered_chair&&ctl.api->offer_remove)ctl.api->offer_remove(w,ctl.offered_chair);
+   ctl.offered_chair=ctl.nearby_chair;
+   if(ctl.offered_chair&&ctl.api->offer){
+    EmfOffer offer={.size=sizeof offer,.verb=EMF_VERB_INSPECT,.range_m=4};
+    bool ok=ctl.api->offer(w,ctl.offered_chair,&offer,use_musician_chair,NULL);
+    if(ctl.api->log)ctl.api->log("resident_controls","Musician's Chair entity=%u inspect=%u",ctl.offered_chair,ok);
+   }
+  }
+  summary.musician_chair=ctl.nearby_chair;
+  summary.party_active=ctl.party.active;
+  summary.fireworks_available=ctl.party.directed&&own_barrel(w,ctl.party.barrel);
+  summary.party_status=ctl.party.status;
   summary.recall_key=ctl.recall_report.key;summary.recall_status=ctl.recall_report.text;summary.recall_short=ctl.recall_report.brief;summary.recall_metres=gathering_range();
   SofUiGuest guests[SOF_UI_MAX_RESIDENTS];size_t roster=sof_native_resident_count();
   if(roster>SOF_UI_MAX_RESIDENTS)roster=SOF_UI_MAX_RESIDENTS;
@@ -1409,9 +2616,14 @@ void sof_native_external_tick(EmfWorld*w){
   }
   summary.guests=guests;summary.guest_count=roster;summary.guest_list_valid=ctl.guest_list_valid;
   lv_summary(&summary,s.selected_npc_id);
+  if(ctl.travel.deadline||ctl.returning.count)summary.wardrobe_busy=true;
   sof_ui_update(w,s.selected_npc_id,&summary);
   update_staff_hint(s,a,na,r,nr);
  }
- if((open_from_f8||alternate_menu)&&!panel.visible&&ctl.ui_ready&&!sof_preset_dialog_active()){if(!sof_ui_is_open())capture_ui_target(w);sof_ui_toggle(w);}
+ if((open_from_f8||alternate_menu)&&!panel.visible&&ctl.ui_ready&&!sof_preset_dialog_active()){SofTargetView hover;
+  bool at_chair=open_from_f8&&!sof_ui_is_open()&&world_bound(s)&&s.authorized&&sof_native_hovered_chair(&hover)&&near_musician_chair(w,hover.entity);
+  if(!sof_ui_is_open())capture_ui_target(w);
+  if(!at_chair||!sof_ui_open_chair(w,hover.entity))sof_ui_toggle(w);
+ }
  ctl.menu_down=menu;
 }

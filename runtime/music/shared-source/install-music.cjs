@@ -1,4 +1,4 @@
-// Install/restore only the fixed local lute files. Backups and a recovery journal
+// Install/restore only the fixed local Festival files. Backups and a recovery journal
 // follow the existing dialogue installer's design; no framework, DLL or save writes.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -7,7 +7,13 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { DEFAULT_GAME, supportsVersion } = require('./game-music-reader.cjs');
 const { validateWave } = require('./prepare-music.cjs');
-const NAMES = Object.freeze(Array.from({ length: 15 }, (_, i) => `lute-${String(i + 1).padStart(2, '0')}.wav`));
+const { leads: NAMES, backing } = require('./render-game-lute.cjs');
+const stars = require('./render-borrowed-stars.cjs');
+// Journal schemas describe the exact file set that was backed up. Never
+// infer the old set from the currently installed version of the mod.
+const LEGACY = Object.freeze([...NAMES, ...backing]);
+const FULL = Object.freeze([...LEGACY, ...stars.names]);
+const CATALOGUES = [null, NAMES, LEGACY, FULL];
 const JOURNAL = '.only-staff-fans-music.json';
 const HASH = /^[0-9a-f]{64}$/;
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -69,11 +75,11 @@ function atomicWrite(file, bytes) {
 function saveState(t, record) { atomicWrite(t.state, Buffer.from(JSON.stringify(record, null, 2))); }
 function loadState(t) {
   const record = json(t.state);
-  assert.equal(record.version, 1, 'Unknown music-install record version');
+  assert([1, 2, 3].includes(record.version), 'Unknown music-install record version');
   assert(/^[0-9a-f]{24}$/.test(record.id), 'Invalid music-install record ID');
   assert(['Prepared', 'Installed', 'RecoveryNeeded', 'Restored'].includes(record.state), 'Invalid music-install state');
-  assert(typeof record.createdMusicDirectory === 'boolean' && record.rows?.length === 15, 'Invalid music-install record');
-  const names = new Set(NAMES);
+  const names = new Set(CATALOGUES[record.version]);
+  assert(typeof record.createdMusicDirectory === 'boolean' && record.rows?.length === names.size, 'Invalid music-install record');
   for (const row of record.rows) {
     assert(names.delete(row.name) && HASH.test(row.after) && (row.before === null || HASH.test(row.before)),
       'Invalid or repeated journal music file');
@@ -85,18 +91,33 @@ function sourceSongs(source) {
   checkedDirectory(source);
   assert(regular(path.join(source, 'setup.private.json')) && regular(path.join(source, 'catalogue.private.json')),
     'Run the music preparation tool first');
-  assert.equal(json(path.join(source, 'setup.private.json')).complete, true, 'Music preparation is incomplete');
+  const receipt = json(path.join(source, 'setup.private.json'));
+  assert.equal(receipt.complete, true, 'Music preparation is incomplete');
   const metadata = json(path.join(source, 'catalogue.private.json'));
   assert(supportsVersion(metadata.gameVersion), 'Prepared music uses an unsupported game data version');
-  assert.equal(metadata.songs?.length, 15, 'Expected all fifteen prepared tunes');
-  const names = new Set(NAMES);
-  return metadata.songs.map(song => {
+  assert(Array.isArray(metadata.songs) && [15, 16].includes(metadata.songs.length), 'Incomplete music catalogue');
+  const extended = metadata.songs.length === 16;
+  if (extended || receipt.songs !== undefined)
+    assert.equal(receipt.songs, metadata.songs.length, 'Music receipt does not match the catalogue');
+  const band = metadata.backing !== undefined || receipt.backingFiles !== undefined;
+  assert(!extended || band, 'Incomplete Festival backing tracks');
+  if (band) {
+    const count = extended ? FULL.length - 16 : backing.length;
+    assert.equal(receipt.backingFiles, count, 'Incomplete Festival receipt');
+    assert(Array.isArray(metadata.backing) && metadata.backing.length === count, 'Incomplete Festival backing tracks');
+  }
+  const names = new Set(extended ? FULL : band ? LEGACY : NAMES);
+  return [...metadata.songs, ...(metadata.backing ?? [])].map((song, i) => {
     assert(names.delete(song.file) && HASH.test(song.sha256), 'Unexpected/repeated prepared tune');
+    assert.equal(NAMES.includes(song.file) || song.file === stars.names[0], i < metadata.songs.length,
+      'Prepared lead and backing tracks do not match');
     const file = path.join(source, song.file);assert(regular(file), 'Prepared tune missing');
     assert(fs.statSync(file).size <= 44 + 60 * 96000, 'Prepared tune is too large');
     const bytes = fs.readFileSync(file);
     assert.equal(hash(bytes), song.sha256, 'Prepared tune hash mismatch');
     assert.equal(validateWave(bytes), song.durationMs, 'Prepared tune duration mismatch');
+    if (stars.names.includes(song.file))
+      assert.equal(bytes.length, 44 + 96 * stars.durationMs, 'Expected the full synthesized song');
     return { name: song.file, bytes, after: song.sha256 };
   });
 }
@@ -122,14 +143,14 @@ function restoreRecord(t, record, processGuard) {
     assert.equal(current, row.after, 'Music changed during restoration; preserving the new edit');
     if (row.before === null) {
       // Only a fixed, hash-verified file added by this installation is removed.
-      assert(NAMES.includes(path.basename(file)) && path.dirname(file) === t.music);
+      assert(FULL.includes(path.basename(file)) && path.dirname(file) === t.music);
       assert.equal(currentHash(file), row.after);fs.unlinkSync(file);
     } else atomicWrite(file, fs.readFileSync(path.join(backup, row.name)));
   }
   for (const row of record.rows) assert.equal(currentHash(path.join(t.music, row.name)), row.before, 'Music restore did not verify');
   if (record.createdMusicDirectory && fs.existsSync(t.music) && fs.readdirSync(t.music).length === 0) fs.rmdirSync(t.music);
   record.state = 'Restored';record.restoredUtc = new Date().toISOString();saveState(t, record);
-  return { state: 'Restored', files: 15, backupsRetained: true };
+  return { state: 'Restored', files: record.rows.length, backupsRetained: true };
 }
 function installMusic(options, processGuard = closed, afterWrite = () => {}) {
   processGuard();
@@ -137,16 +158,18 @@ function installMusic(options, processGuard = closed, afterWrite = () => {}) {
   if (fs.existsSync(t.state)) {
     const old = loadState(t);
     if (old.state === 'Installed') {
-      assert(songs.every(song => old.rows.some(row => row.name === song.name && row.after === song.after) &&
+      assert(songs.length === old.rows.length && songs.every(song => old.rows.some(row => row.name === song.name && row.after === song.after) &&
         currentHash(path.join(t.music, song.name)) === song.after), 'Music already managed; restore it before replacing it');
-      return { state: 'Already installed', files: 15 };
+      return { state: 'Already installed', files: songs.length };
     }
     assert.equal(old.state, 'Restored', 'Previous music installation needs recovery; run restore first');
   }
   checkedDirectory(t.backups, true);
   const id = crypto.randomBytes(12).toString('hex'), backup = path.join(t.backups, id);
   checkedDirectory(backup, true);
-  const record = { version: 1, id, state: 'Prepared', createdUtc: new Date().toISOString(),
+  const version = CATALOGUES.findIndex(files => files && files.length === songs.length);
+  assert(version > 0, 'Unknown music catalogue size');
+  const record = { version, id, state: 'Prepared', createdUtc: new Date().toISOString(),
     createdMusicDirectory: !fs.existsSync(t.music), rows: songs.map(song => ({ name: song.name,
       before: currentHash(path.join(t.music, song.name)), after: song.after })) };
   for (const row of record.rows) if (row.before !== null) {
@@ -167,7 +190,7 @@ function installMusic(options, processGuard = closed, afterWrite = () => {}) {
       afterWrite(i, t, record); // fault-injection seam; no command-line bypass
     }
     record.state = 'Installed';record.installedUtc = new Date().toISOString();saveState(t, record);
-    return { state: 'Installed', files: 15, previousMusicBackedUp: record.rows.some(row => row.before !== null) };
+    return { state: 'Installed', files: songs.length, previousMusicBackedUp: record.rows.some(row => row.before !== null) };
   } catch (error) {
     try { restoreRecord(t, record, processGuard); }
     catch (recoveryError) { error.message += `; recovery pending: ${recoveryError.message}`; }
@@ -178,7 +201,7 @@ function restoreMusic(options, processGuard = closed) {
   processGuard();const t = target(options.gameDirectory);
   assert(fs.existsSync(t.state), 'No managed music installation to restore');
   const record = loadState(t);
-  if (record.state === 'Restored') return { state: 'Already restored', files: 15 };
+  if (record.state === 'Restored') return { state: 'Already restored', files: record.rows.length };
   return restoreRecord(t, record, processGuard);
 }
 function parseArguments(args) {
@@ -201,11 +224,15 @@ function main() {
       'node install-music.cjs install --game "<game folder>" --source "<prepared music folder>"\n' +
       'node install-music.cjs restore --game "<game folder>"\n' +
       'node install-music.cjs status --game "<game folder>"\n\n' +
-      'Installation preserves previous tunes. Restore refuses changed music and retains backups.');return;
+      'Installation preserves previous tunes. Restore refuses changed music and retains backups.\n' +
+      'For a managed upgrade, prepare all 80 files in a new folder. Restore the old set, then install the new one.');return;
   }
   const { action, options } = parsed;
   const result = action === 'install' ? installMusic(options) : action === 'restore' ? restoreMusic(options) : (() => {
-    const t = target(options.gameDirectory);return fs.existsSync(t.state) ? { state: loadState(t).state } : { state: 'Not managed by this installer' };
+    const t = target(options.gameDirectory);
+    if (!fs.existsSync(t.state)) return { state: 'Not managed by this installer' };
+    const record = loadState(t);
+    return { state: record.state, files: record.rows.length };
   })();
   console.log(JSON.stringify(result, null, 2));
 }

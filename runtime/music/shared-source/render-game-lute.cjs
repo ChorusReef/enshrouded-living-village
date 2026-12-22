@@ -2,12 +2,15 @@
 // writes. Generated game audio belongs in a local cache, never the public mod.
 const fs=require('fs'),path=require('path'),assert=require('assert/strict'),crypto=require('crypto');
 const {GameMusicReader,DEFAULT_GAME,supportsVersion,TYPES,decodeSample}=require('./game-music-reader.cjs');
+const stars=require('./render-borrowed-stars.cjs');
 const RATE=48000,SECONDS=15;
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
-function notesFrom(track,duration){
+function notesFrom(track,duration,accompaniment=false){
  const notes=[],active=new Map();let volume=127,last=-1;
  for(const e of track.events){
   assert(Number.isInteger(e.timestamp)&&e.timestamp>=last&&e.timestamp<=duration,'Invalid millisecond timestamp');last=e.timestamp;
+  // The backing renderer uses fixed samples and omits channel pressure and modulation.
+  if(accompaniment&&e.eventType===0&&(e.subType===13||(e.subType===11&&e.param1===1)))continue;
   assert(e.eventType===0&&[8,9,11].includes(e.subType),'Unsupported MIDI event');
   assert(Number.isInteger(e.param1)&&e.param1>=0&&e.param1<=127&&Number.isInteger(e.param2)&&e.param2>=0&&e.param2<=127,'Invalid MIDI parameter');
   if(e.subType===11){
@@ -15,7 +18,7 @@ function notesFrom(track,duration){
    // renderer intentionally omits that effect; it must not create notes or
    // change velocity/volume. Unknown controls still fail closed.
    if(e.param1===74)continue;
-   assert(e.param1===7&&e.timestamp===0,'Only initial volume and unapplied CC74 are supported');volume=e.param2;continue;
+   assert(e.param1===7&&(accompaniment||e.timestamp===0),'Only initial volume and unapplied CC74 are supported');volume=e.param2;continue;
   }
   if(e.subType===9&&e.param2){
    const n={note:e.param1,velocity:e.param2,start:e.timestamp,end:duration,volume};
@@ -24,11 +27,11 @@ function notesFrom(track,duration){
  }
  return notes;
 }
-function readSampler(g,resource){
+function readSampler(g,resource,expectedInstrument=0){
  // Fixed layout is allowed only after the reader verifies the supported build.
  assert(supportsVersion(g.version));assert.equal(resource.hash,TYPES['keen::SamplerInstrumentResource'].hash);
  const b=g.raw(resource),sampleSize=20;assert(b.length>=32);
- assert.equal(b[28],0,'Expected the lute sampler');
+ assert.equal(b[28],expectedInstrument,'Unexpected sampler instrument');
  const count=b.readUInt32LE(16),start=12+b.readInt32LE(12);
  const pcmCount=b.readUInt32LE(24),pcmStart=20+b.readInt32LE(20);
  assert(count>0&&count<=128&&start>=32&&start+count*sampleSize<=b.length,'Invalid sampler descriptors');
@@ -36,7 +39,7 @@ function readSampler(g,resource){
  const samples=Array.from({length:count},(_,i)=>decodeSample(b,start+i*sampleSize));
  for(const s of samples){assert(Number.isFinite(s.tuning)&&s.tuning>0&&s.tuning<16);assert(s.minNote<=s.maxNote&&s.maxNote<=127&&s.minVelocity<=s.maxVelocity&&s.maxVelocity<=127);assert(s.sampleLength>1&&s.sampleOffset+s.sampleLength<=pcmCount);}
  const volume=b.readFloatLE(0),release=b.readFloatLE(4);
- assert(Number.isFinite(volume)&&volume>=0&&volume<=4&&Number.isFinite(release)&&release>0&&release<=5);
+ assert(Number.isFinite(volume)&&volume>=0&&volume<=4&&Number.isFinite(release)&&release>0&&release<=(expectedInstrument===4?10:5));
  return {b,samples,pcmStart,volume,release,sha256:hash(b)};
 }
 function render(notes,sampler,seconds=SECONDS){
@@ -83,6 +86,29 @@ function catalogueSongs(g){
   return {id:`lute-${String(number).padStart(2,'0')}`,resource,song,midiResource,midi,track};
  }).sort((a,b)=>a.id.localeCompare(b.id));
 }
+const parts = Object.freeze({ Flute: 2, Hangdrum: 6, DounDoun: 4, Harp: 3 });
+const leads = Object.freeze(Array.from({length:15}, (_,i) => 'lute-'+String(i+1).padStart(2,'0')+'.wav'));
+const backing = Object.freeze(Object.keys(parts).flatMap(name => leads.map(file => file.slice(0,-4)+'-'+name+'.wav')));
+function renderBand(g,collection,songs,output){
+ const resources=g.list('keen::SamplerInstrumentResource'),records=[];
+ for(const [name,index] of Object.entries(parts)){
+  const instrument=resources.find(r=>r.guid===collection.sampleCollection['samples'+name]);
+  assert(instrument,'Missing sampler for '+name);
+  const sampler=readSampler(g,instrument,index);
+  for(const song of songs){
+   const tracks=song.midi.tracks.filter(t=>t.instrument===name&&t.events.some(e=>e.subType===9&&e.param2>0));
+   const track=tracks.find(t=>t.role==='Back')??tracks[0];
+   assert(track,'Missing '+name+' part for '+song.id);
+   const duration=song.midi.songDurationMS;
+   const result=render(notesFrom(track,duration,true),sampler,duration/1000+Math.min(1,sampler.release));
+   assert(result.renderedNotes>0&&result.rms>0,'Empty backing track for '+song.id);
+   const file=song.id+'-'+name+'.wav';
+   fs.writeFileSync(path.join(output,file),result.wav,{flag:'wx'});
+   records.push({file,durationMs:Math.round(result.frames*1000/RATE),sha256:hash(result.wav)});
+  }
+ }
+ return records;
+}
 function renderCatalogue(output,{gameDirectory=DEFAULT_GAME}={}){
  assert(output&&path.isAbsolute(output),'Pass an absolute private-cache directory');
  assert(!fs.existsSync(output),'Refusing to overwrite a prior catalogue');
@@ -98,7 +124,16 @@ function renderCatalogue(output,{gameDirectory=DEFAULT_GAME}={}){
   const file=song.id+'.wav';fs.writeFileSync(path.join(output,file),result.wav,{flag:'wx'});
   records.push({id:song.id,file,title:`Lute tune ${song.id.slice(-2)}${song.song.defaultForInstrument==='Lute'?' (default)':''}`,songGuid:song.resource.guid,midiGuid:song.midiResource.guid,debugName:song.midi.debugName,track:song.track.name,sourceDurationMs:song.midi.songDurationMS,durationMs:Math.round(seconds*1000),frames:result.frames,renderedNotes:result.renderedNotes,peak:result.peak,rms:result.rms,unappliedCC74:song.track.events.filter(e=>e.subType===11&&e.param1===74).length,sha256:hash(result.wav)});
  }
- const metadata={gameVersion:g.version,sampleRate:RATE,samplesSHA256:sampler.sha256,privateGameAssets:true,played:false,installed:false,scope:'Existing solo lute Lead tracks with approximate release and no CC74 effect; no native unlock filtering or strumming synchronization',songs:records};
+ // Keep game extraction at its original fifteen tunes. The sixteenth has
+ // no native GUID or MIDI asset. Its five stems are synthesized locally.
+ const band=renderBand(g,collection,songs,output);
+ const [lead,...parts]=stars.render(output).map(file=>({
+  file,durationMs:stars.durationMs,sha256:hash(fs.readFileSync(path.join(output,file)))
+ }));
+ records.push({...lead,id:'lute-16',title:'The Borrowed Stars',synthesized:true,frames:RATE*60});
+ const metadata={gameVersion:g.version,sampleRate:RATE,samplesSHA256:sampler.sha256,privateGameAssets:true,played:false,installed:false,
+  scope:'Fifteen game tunes with approximate release and one synthesized score. No native unlock filtering.',
+  songs:records,backing:[...band,...parts]};
  fs.writeFileSync(path.join(output,'catalogue.private.json'),JSON.stringify(metadata,null,2),{flag:'wx'});
  return {output,songs:records.length,durationsMs:records.map(s=>s.durationMs),played:false,installed:false};
 }
@@ -125,4 +160,4 @@ function main(){
  const record={status:'Private standalone audio candidate; not played, not attached to NPC',gameVersion:g.version,songGuid:song.r.guid,midiGuid:midiResource.guid,debugName:midi.debugName,track:track.name,sourceSongDurationMS:midi.songDurationMS,previewDurationMS:SECONDS*1000,sampleRate:RATE,samplesGuid:sampleResource.guid,midiSHA256:hash(g.raw(midiResource)),samplesSHA256:sampler.sha256,wavSHA256:hash(result.wav),frames:result.frames,renderedNotes:result.renderedNotes,peak:result.peak,rms:result.rms,limitations:['Solo-local shared playback only','First 15 seconds of the default lute song; native samples with approximate release envelope','Native player instrument action, positional audio and NPC synchronization unproven','Unlocked song catalogue not implemented','Generated game audio must not be distributed']};
  fs.writeFileSync(output+'.json',JSON.stringify(record,null,2),{flag:'wx'});console.log(JSON.stringify({...record,output},null,2));
 }
-module.exports={notesFrom,readSampler,render,catalogueSongs,renderCatalogue};if(require.main===module)main();
+module.exports={notesFrom,readSampler,render,catalogueSongs,renderCatalogue,leads,backing};if(require.main===module)main();

@@ -1,0 +1,8 @@
+{
+  "id": "lv-whisper",
+  "name": "Living Village - Whisper",
+  "version": "1.1.0",
+  "capabilities": ["patch"],
+  "description": "Adds Whisper to the Summoning Staff with her fixed charcoal and gold outfit.",
+  "authors": ["Chorus Reef Productions"]
+}

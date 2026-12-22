@@ -1,11 +1,12 @@
 # Source, licences and retained notices
 
-Living Village 1.0.0 includes the 0.2.20 staff, wardrobe and bed modules. Original code is
+Living Village 1.1.0 includes the Festival controller, Festival Lights, four Festival content patches, Whisper, the 0.2.20 wardrobe conversation patch and 0.2.20 bed recovery. Original code is
 offered under 0BSD and original documentation/artwork under CC0 1.0, with explicit
 third-party exceptions. See [LICENSING.md](LICENSING.md).
 
 | Component | Source and status |
 | --- | --- |
+| Whisper (`festival/mods/lv-whisper/`) | Original patch code under 0BSD. The eight files in `assets/` contain original suit artwork and its streaming tails, released under CC0 1.0. The player’s game supplies the avatar geometry, item templates, staff icon and animation graph. |
 | Chair controller, arrangement model, original setup/recovery tools, tests and Guide | Original project software: 0BSD. Original Guide/documentation/artwork: CC0 1.0. These grants do not cover upstream or game property; the table identifies exceptions. |
 | `native/vendor/emf_api.h` | EMF 0.6.24 and 0.6.25 C API, version 49. The retained `EMF-LICENSE.txt` is included beside it and beside the module. |
 | Music resource reader and combined preparation program | Reader distributed under GPL-3.0-or-later, conservatively preserving Brabb3l/kfc-parser v0.2.0 reading research/logic and its full GPL text. Exact upstream commit and the dated music-only adaptation are recorded in `PROVENANCE.md`. Original independent files retain 0BSD; distribution of the combined setup program retains GPL-covered source and notices. The native runtime does not load/link this reader. |

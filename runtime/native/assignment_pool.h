@@ -62,10 +62,11 @@ typedef struct {
 } SofWorkerMotion;
 void sof_worker_motion_record(SofWorkerMotion*,const SofWorkerSample*,uint32_t chair);
 typedef struct {
- bool used, bedtime_release, gathering_member;
+ bool used, bedtime_release, gathering_member, invite_from_bed;
  uint32_t npc_id, session;
  unsigned recall_metres; /* 0 for individual and routine requests */
  uint32_t summon_entity; /* Freshly verified source actor, before Reset binds request.npc. */
+ uint32_t audience_actor,stage_actor; /* Optional actor pins for spectator and musician summons. */
  uint64_t origin_tag;
  unsigned kind, status, action;
  SofSeatRequest request;
